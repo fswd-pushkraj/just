@@ -1,0 +1,6 @@
+{
+  "name": "College Attendance Management App",
+  "description": "A smart and user-friendly digital solution designed for diploma colleges to simplify attendance tracking for both students and faculty, replacing traditional paper-based registers with an efficient, accurate, and real-time system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

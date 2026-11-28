@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>College Attendance Management App</title>
+    <meta name="description" content="A smart and user-friendly digital solution designed for diploma colleges to simplify attendance tracking for both students and faculty, replacing traditional paper-based registers with an efficient, accurate, and real-time system." />
+    <meta property="og:title" content="College Attendance Management App" />
+    <meta property="og:description" content="A smart and user-friendly digital solution designed for diploma colleges to simplify attendance tracking for both students and faculty, replacing traditional paper-based registers with an efficient, accurate, and real-time system." />
+
+    <!-- Polyfill/fix for environments where window.fetch has only a getter -->
+    <script>
+      (function () {
+        try {
+          var originalFetch = typeof window !== 'undefined' ? window.fetch : null;
+          var fetchHolder = typeof originalFetch === 'function' ? originalFetch.bind(window) : originalFetch;
+
+          function ensureFetchSetter(target) {
+            if (!target) return;
+            try {
+              Object.defineProperty(target, 'fetch', {
+                get: function () {
+                  return fetchHolder;
+                },
+                set: function (val) {
+                  fetchHolder = val;
+                },
+                configurable: true,
+                enumerable: true
+              });
+            } catch (e) {
+              // ignore if not configurable
+            }
+          }
+
+          ensureFetchSetter(window);
+          var p = Object.getPrototypeOf(window);
+          if (p) {
+            ensureFetchSetter(p);
+            var p2 = Object.getPrototypeOf(p);
+            if (p2) {
+              ensureFetchSetter(p2);
+            }
+          }
+        } catch (err) {
+          // ignore
+        }
+      })();
+    </script>
+
+    <!-- PWA Manifest and Theme -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#1e293b" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script type="importmap">
+{
+  "imports": {
+    "react/": "https://aistudiocdn.com/react@^19.2.0/",
+    "react": "https://aistudiocdn.com/react@^19.2.0",
+    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/",
+    "recharts": "https://aistudiocdn.com/recharts@^3.2.1"
+  }
+}
+</script>
+<link rel="stylesheet" href="/index.css">
+</head>
+  <body class="bg-slate-50">
+    <div id="root"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>

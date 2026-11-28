@@ -1,0 +1,148 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { User, Student, Teacher, AttendanceRecord, UserRole, Department, Notification } from '../types';
+import { MOCK_DEPARTMENTS } from '../constants';
+import Sidebar from './Sidebar';
+import Header from './Header';
+import StudentDashboard from './StudentDashboard';
+import TeacherDashboard from './TeacherDashboard';
+import AdminDashboard from './AdminDashboard';
+import TeacherSelection from './TeacherSelection';
+import TeacherProfile from './TeacherProfile';
+import Toast from './common/Toast';
+
+interface DashboardProps {
+  user: User;
+  onLogout: () => void;
+  students: Student[];
+  setStudents: React.Dispatch<React.SetStateAction<Student[]>>;
+  teachers: Teacher[];
+  setTeachers: React.Dispatch<React.SetStateAction<Teacher[]>>;
+  attendanceRecords: AttendanceRecord[];
+  setAttendanceRecords: React.Dispatch<React.SetStateAction<AttendanceRecord[]>>;
+  notifications: Notification[];
+  setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>;
+  departments?: Department[];
+}
+
+
+type ToastMessage = {
+    id: number;
+    message: string;
+    type: 'success' | 'error' | 'warning' | 'info';
+};
+
+const Dashboard: React.FC<DashboardProps> = ({ 
+    user, 
+    onLogout,
+    students,
+    setStudents,
+    teachers,
+    setTeachers,
+    attendanceRecords,
+    setAttendanceRecords,
+    notifications,
+    setNotifications,
+    departments,
+}) => {
+  const [activeView, setActiveView] = useState('Dashboard');
+  const activeDepartments = (departments && departments.length > 0) ? departments : MOCK_DEPARTMENTS;
+  
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const shownNotifIds = useRef(new Set<string>());
+
+  useEffect(() => {
+      const userNotifications = notifications.filter(n => n.userId === user.id && !n.read);
+      const newNotifications = userNotifications.filter(n => !shownNotifIds.current.has(n.id));
+
+      if (newNotifications.length > 0) {
+          const newToasts: ToastMessage[] = newNotifications.map(n => ({
+              id: Date.now() + Math.random(),
+              message: n.message,
+              type: 'info', 
+          }));
+
+          setToasts(prev => [...prev, ...newToasts]);
+          newNotifications.forEach(n => shownNotifIds.current.add(n.id));
+      }
+  }, [notifications, user.id]);
+
+  const removeToast = (id: number) => {
+      setToasts(prev => prev.filter(toast => toast.id !== id));
+  };
+
+
+  const renderContent = () => {
+    switch (user.role) {
+      case UserRole.Student:
+        return <StudentDashboard student={user as Student} attendanceRecords={attendanceRecords} />;
+      
+      case UserRole.Teacher: {
+        const teacherUser = user as Teacher;
+        if (activeView === 'My Profile') {
+            return <TeacherProfile teacher={teacherUser} departments={activeDepartments} />;
+        }
+        if (activeView === 'Mark Attendance') {
+            return <TeacherSelection 
+                teacher={teacherUser} 
+                students={students} 
+                attendanceRecords={attendanceRecords} 
+                setAttendanceRecords={setAttendanceRecords} 
+                teacherDepartments={activeDepartments}
+                notifications={notifications}
+                setNotifications={setNotifications}
+            />;
+        }
+        return <TeacherDashboard 
+            teacher={teacherUser} 
+            students={students} 
+            attendanceRecords={attendanceRecords} 
+            activeView={activeView} 
+            teacherDepartments={activeDepartments}
+            teachers={teachers}
+        />;
+      }
+      case UserRole.Admin:
+        return <AdminDashboard 
+            students={students} 
+            teachers={teachers} 
+            attendanceRecords={attendanceRecords} 
+            activeView={activeView}
+            setStudents={setStudents}
+            setTeachers={setTeachers}
+            notifications={notifications}
+            setNotifications={setNotifications}
+            departments={activeDepartments}
+        />;
+      default:
+        return <div>Invalid user role</div>;
+    }
+  };
+
+  return (
+    <div className="flex h-screen bg-slate-50 font-sans">
+      <Sidebar userRole={user.role} activeView={activeView} setActiveView={setActiveView} onLogout={onLogout} />
+      <div className="flex-1 flex flex-col overflow-hidden">
+        <Header user={user} onLogout={onLogout} notifications={notifications} setNotifications={setNotifications} setActiveView={setActiveView} />
+        <main className="flex-1 overflow-x-hidden overflow-y-auto bg-slate-50 p-4 sm:p-6 pb-20 lg:pb-6 fade-in">
+          {renderContent()}
+        </main>
+      </div>
+      {/* Toast Container */}
+      <div aria-live="assertive" className="fixed inset-0 flex items-end px-4 py-6 pointer-events-none sm:p-6 sm:items-start z-50">
+          <div className="w-full flex flex-col items-center space-y-4 sm:items-end">
+              {toasts.map(toast => (
+                  <Toast 
+                      key={toast.id}
+                      id={toast.id}
+                      message={toast.message}
+                      type={toast.type}
+                      onDismiss={removeToast}
+                  />
+              ))}
+          </div>
+      </div>
+    </div>
+  );
+};
+
+export default Dashboard;

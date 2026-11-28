@@ -1,0 +1,16 @@
+{
+  "short_name": "AMS Portal",
+  "name": "College Attendance Management App",
+  "description": "A smart and user-friendly digital solution for diploma colleges to simplify attendance tracking.",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#1e293b",
+  "background_color": "#f8fafc"
+}

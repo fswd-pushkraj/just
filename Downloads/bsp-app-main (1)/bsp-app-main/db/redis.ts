@@ -1,0 +1,193 @@
+import Redis from 'ioredis';
+
+let redisClient: Redis | null = null;
+let isConnected = false;
+let connectPromise: Promise<void> | null = null;
+
+const REDIS_KEY_PREFIX = 'ams:security:';
+
+function keyFor(kind: string, id: string): string {
+  return `${REDIS_KEY_PREFIX}${kind}:${id}`;
+}
+
+export async function connectRedis(): Promise<void> {
+  if (isConnected && redisClient) return;
+  if (connectPromise) return connectPromise;
+
+  const url = (process.env.REDIS_URL || '').trim();
+  if (!url) {
+    console.log('ℹ️ REDIS_URL not configured. Running without Redis (single-instance memory mode).');
+    isConnected = false;
+    return;
+  }
+
+  connectPromise = (async () => {
+    try {
+      redisClient = new Redis(url, {
+        maxRetriesPerRequest: 3,
+        lazyConnect: true,
+        connectTimeout: 10000,
+      });
+      redisClient.on('connect', () => {
+        isConnected = true;
+        console.log('🎉 Connected to Redis.');
+      });
+      redisClient.on('error', (err) => {
+        console.warn('Redis error:', err.message);
+        isConnected = false;
+      });
+      redisClient.on('close', () => {
+        isConnected = false;
+      });
+      await redisClient.connect();
+    } catch (err: any) {
+      console.warn('ℹ️ Redis connection failed:', err?.message || String(err));
+      isConnected = false;
+      redisClient = null;
+    }
+  })();
+
+  return connectPromise;
+}
+
+export function getRedisClient(): Redis | null {
+  return redisClient;
+}
+
+export function isRedisConnected(): boolean {
+  return isConnected && redisClient !== null && redisClient.status === 'ready';
+}
+
+export async function disconnectRedis(): Promise<void> {
+  if (redisClient) {
+    try {
+      await redisClient.quit();
+    } catch {
+      try {
+        await redisClient.disconnect();
+      } catch {
+        /* ignore */
+      }
+    }
+    redisClient = null;
+  }
+  isConnected = false;
+}
+
+// ---------------------------------------------------------------------------
+// Client block records
+// ---------------------------------------------------------------------------
+
+export async function redisGetClient(clientKey: string): Promise<any | null> {
+  if (!isRedisConnected()) return null;
+  const raw = await redisClient!.get(keyFor('client', clientKey));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function redisSetClient(clientKey: string, record: any, ttlSeconds?: number): Promise<void> {
+  if (!isRedisConnected()) return;
+  const key = keyFor('client', clientKey);
+  await redisClient!.set(key, JSON.stringify(record));
+  if (ttlSeconds && ttlSeconds > 0) {
+    await redisClient!.expire(key, ttlSeconds);
+  }
+}
+
+export async function redisDelClient(clientKey: string): Promise<void> {
+  if (!isRedisConnected()) return;
+  await redisClient!.del(keyFor('client', clientKey));
+}
+
+export async function redisGetAllClients(): Promise<any[]> {
+  if (!isRedisConnected()) return [];
+  const keys = await redisClient!.keys(`${REDIS_KEY_PREFIX}client:*`);
+  if (keys.length === 0) return [];
+  const values = await redisClient!.mget(keys);
+  const result: any[] = [];
+  for (const raw of values) {
+    if (!raw) continue;
+    try {
+      result.push(JSON.parse(raw));
+    } catch {
+      // skip corrupt entries
+    }
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Security events
+// ---------------------------------------------------------------------------
+
+export async function redisPushEvent(event: any): Promise<void> {
+  if (!isRedisConnected()) return;
+  await redisClient!.lpush(keyFor('events', 'list'), JSON.stringify(event));
+  await redisClient!.ltrim(keyFor('events', 'list'), 0, 249); // keep last 250
+}
+
+export async function redisGetEvents(): Promise<any[]> {
+  if (!isRedisConnected()) return [];
+  const raw = await redisClient!.lrange(keyFor('events', 'list'), 0, 249);
+  const result: any[] = [];
+  for (const item of raw) {
+    if (!item) continue;
+    try {
+      result.push(JSON.parse(item));
+    } catch {
+      // skip corrupt entries
+    }
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Admin passcode hash
+// ---------------------------------------------------------------------------
+
+export async function redisGetAdminHash(): Promise<{ salt: string; hash: string } | null> {
+  if (!isRedisConnected()) return null;
+  const raw = await redisClient!.get(keyFor('admin', 'hash'));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function redisSetAdminHash(hash: { salt: string; hash: string }): Promise<void> {
+  if (!isRedisConnected()) return;
+  await redisClient!.set(keyFor('admin', 'hash'), JSON.stringify(hash));
+}
+
+// ---------------------------------------------------------------------------
+// Rate limiter buckets
+// ---------------------------------------------------------------------------
+
+export async function redisGetRateLimit(bucketKey: string): Promise<number[] | null> {
+  if (!isRedisConnected()) return null;
+  const raw = await redisClient!.get(keyFor('ratelimit', bucketKey));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function redisSetRateLimit(bucketKey: string, timestamps: number[], ttlSeconds: number): Promise<void> {
+  if (!isRedisConnected()) return;
+  const key = keyFor('ratelimit', bucketKey);
+  await redisClient!.set(key, JSON.stringify(timestamps));
+  await redisClient!.expire(key, ttlSeconds);
+}
+
+export async function redisDelRateLimit(bucketKey: string): Promise<void> {
+  if (!isRedisConnected()) return;
+  await redisClient!.del(keyFor('ratelimit', bucketKey));
+}
