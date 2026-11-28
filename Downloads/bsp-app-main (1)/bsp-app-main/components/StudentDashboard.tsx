@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Student, AttendanceRecord } from '../types';
 import Card from './common/Card';
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { fetchDataPage } from '../utils/dataApi';
 
 interface StudentDashboardProps {
   student: Student;
@@ -9,9 +10,26 @@ interface StudentDashboardProps {
 }
 
 const StudentDashboard: React.FC<StudentDashboardProps> = ({ student, attendanceRecords }) => {
+  const [serverStats, setServerStats] = useState<{ total: number; present: number } | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetchDataPage<{ studentId: string; total: number; present: number }>(
+      'attendanceStats',
+      { studentId: student.id },
+    ).then(page => {
+      if (active && page) {
+        const stats = page.items[0];
+        setServerStats({ total: stats?.total || 0, present: stats?.present || 0 });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [student.id]);
+
   const studentRecords = attendanceRecords.filter(r => r.studentId === student.id);
-  const totalClasses = studentRecords.length;
-  const presentClasses = studentRecords.filter(r => r.status === 'Present').length;
+  const totalClasses = serverStats?.total ?? studentRecords.length;
+  const presentClasses = serverStats?.present ?? studentRecords.filter(r => r.status === 'Present').length;
   const overallPercentage = totalClasses > 0 ? (presentClasses / totalClasses) * 100 : 0;
   
   const COLORS = ['#22c55e', '#ef4444']; // green-500, red-500

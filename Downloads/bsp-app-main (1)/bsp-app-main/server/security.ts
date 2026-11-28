@@ -11,13 +11,13 @@ import {
   isRedisConnected,
   redisGetClient,
   redisSetClient,
+  redisGetClientsForIdentity,
   redisGetAllClients,
   redisPushEvent,
   redisGetEvents,
   redisGetAdminHash,
   redisSetAdminHash,
-  redisGetRateLimit,
-  redisSetRateLimit,
+  redisConsumeRateLimit,
   redisDelRateLimit,
 } from '../db/redis.js';
 
@@ -99,26 +99,18 @@ function getSessionSecret(): string {
 const memoryClients = new Map<string, BlockRecord>();
 const memoryEvents: SecurityEventItem[] = [];
 let memoryAdminHash: { salt: string; hash: string } | null = null;
+const memoryRateBuckets = new Map<string, number[]>();
 const rateLimiterCleaners: Array<(clientKey: string) => void> = [];
 
-// Sync in-memory cache from Redis on startup (non-blocking)
-function syncSecurityStateFromRedis(): void {
+// Load bounded security metadata at startup; client records are fetched by identity.
+export async function syncSecurityStateFromRedis(): Promise<void> {
   if (!isRedisConnected()) return;
-  (async () => {
-    try {
-      const clients = await redisGetAllClients();
-      for (const c of clients) {
-        if (c && c.clientKey) memoryClients.set(c.clientKey, c);
-      }
-      const events = await redisGetEvents();
-      memoryEvents.unshift(...events);
-      if (memoryEvents.length > 250) memoryEvents.length = 250;
-      const adminHash = await redisGetAdminHash();
-      if (adminHash) memoryAdminHash = adminHash;
-    } catch {
-      // Non-fatal if Redis sync fails
-    }
-  })();
+  const [events, adminHash] = await Promise.all([
+    redisGetEvents(),
+    redisGetAdminHash(),
+  ]);
+  memoryEvents.splice(0, memoryEvents.length, ...events.slice(0, 250));
+  if (adminHash) memoryAdminHash = adminHash;
 }
 
 // Persist in-memory cache to Redis (non-blocking)
@@ -126,22 +118,14 @@ function persistSecurityStateToRedis(): void {
   if (!isRedisConnected()) return;
   (async () => {
     try {
-      const clients = Array.from(memoryClients.values()).slice(0, 500);
-      for (const c of clients) {
-        if (c.clientKey) {
-          await redisSetClient(c.clientKey, c);
-        }
-      }
       if (memoryAdminHash) {
         await redisSetAdminHash(memoryAdminHash);
       }
-    } catch {
-      // Non-fatal
+    } catch (error: any) {
+      console.warn('Unable to persist shared security configuration to Redis:', error?.message || String(error));
     }
   })();
 }
-
-syncSecurityStateFromRedis();
 
 export function clearRateLimitsForClient(clientKey: string) {
   for (const cleaner of rateLimiterCleaners) {
@@ -150,15 +134,6 @@ export function clearRateLimitsForClient(clientKey: string) {
     } catch {
       // ignore
     }
-  }
-  if (isRedisConnected()) {
-    (async () => {
-      try {
-        await redisDelRateLimit(clientKey);
-      } catch {
-        /* ignore */
-      }
-    })();
   }
 }
 
@@ -427,13 +402,11 @@ export async function logSecurityEvent(
     memoryEvents.length = 250;
   }
   if (isRedisConnected()) {
-    (async () => {
-      try {
-        await redisPushEvent(evt);
-      } catch {
-        /* ignore */
-      }
-    })();
+    try {
+      await redisPushEvent(evt);
+    } catch (error: any) {
+      console.warn('Unable to persist security event to Redis:', error?.message || String(error));
+    }
   }
   persistSecurityStateToRedis();
 
@@ -504,7 +477,13 @@ async function getOrCreateClientDoc(identity: ClientIdentity): Promise<BlockReco
 
 async function persistClientRecord(rec: BlockRecord): Promise<void> {
   memoryClients.set(rec.clientKey, rec);
-  persistSecurityStateToRedis();
+  if (isRedisConnected()) {
+    try {
+      await redisSetClient(rec.clientKey, rec);
+    } catch (error: any) {
+      console.warn('Unable to persist client security state to Redis:', error?.message || String(error));
+    }
+  }
   if (isMongoConnected()) {
     try {
       await BlockedClientModel.findOneAndUpdate(
@@ -534,9 +513,23 @@ export async function getActiveBlockForClient(identity: ClientIdentity): Promise
   const now = Date.now();
   const candidates: BlockRecord[] = [];
 
-  for (const rec of memoryClients.values()) {
-    if (rec.isBlocked && (rec.ip === identity.ip || (identity.deviceId !== 'browser-anonymous' && rec.deviceId === identity.deviceId))) {
-      candidates.push(rec);
+  const exactMemoryRecord = memoryClients.get(identity.clientKey);
+  if (exactMemoryRecord?.isBlocked) {
+    candidates.push(exactMemoryRecord);
+  }
+
+  if (isRedisConnected()) {
+    try {
+      const redisRecords = await redisGetClientsForIdentity(identity.ip, identity.deviceId);
+      for (const raw of redisRecords) {
+        const mapped = toBlockRecord(raw);
+        memoryClients.set(mapped.clientKey, mapped);
+        if (mapped.isBlocked && !candidates.some(record => record.clientKey === mapped.clientKey)) {
+          candidates.push(mapped);
+        }
+      }
+    } catch (error: any) {
+      console.warn('Unable to read shared client block state from Redis:', error?.message || String(error));
     }
   }
 
@@ -558,8 +551,8 @@ export async function getActiveBlockForClient(identity: ClientIdentity): Promise
           candidates.push(mapped);
         }
       }
-    } catch {
-      // rely on memory mirror
+    } catch (error: any) {
+      console.warn('Unable to read client block state from MongoDB:', error?.message || String(error));
     }
   }
 
@@ -577,24 +570,6 @@ export async function getActiveBlockForClient(identity: ClientIdentity): Promise
         continue;
       }
       activeCandidates.push(rec);
-    }
-  }
-
-  // Also pull active blocks from Redis (other instances behind the load balancer)
-  if (isRedisConnected() && activeCandidates.length === 0) {
-    try {
-      const redisClients = await redisGetAllClients();
-      for (const raw of redisClients) {
-        if (!raw || !raw.isBlocked) continue;
-        if (raw.blockedUntil && new Date(raw.blockedUntil).getTime() <= now) continue;
-        if (raw.ip === identity.ip || (identity.deviceId !== 'browser-anonymous' && raw.deviceId === identity.deviceId)) {
-          const mapped = toBlockRecord(raw);
-          memoryClients.set(mapped.clientKey, mapped);
-          activeCandidates.push(mapped);
-        }
-      }
-    } catch {
-      // rely on memory mirror
     }
   }
 
@@ -1082,10 +1057,6 @@ function decodeSafe(str: string): string {
 
 // --- Sliding-Window Rate Limiter (Redis-backed for multi-instance consistency) ---
 
-interface RateBucket {
-  timestamps: number[];
-}
-
 export function createRateLimiter(options: {
   name: string;
   windowMs: number;
@@ -1094,13 +1065,17 @@ export function createRateLimiter(options: {
   skip?: (req: express.Request) => boolean;
 }) {
   const windowSecs = Math.ceil(options.windowMs / 1000);
+  const abuseLimit = options.maxRequests * (options.blockOnAbuseMultiplier ?? 2);
+  const maxTrackedRequests = abuseLimit + 1;
   rateLimiterCleaners.push((clientKey: string) => {
+    const bucketKey = `${options.name}:${clientKey}`;
+    memoryRateBuckets.delete(bucketKey);
     if (isRedisConnected()) {
       (async () => {
         try {
-          await redisDelRateLimit(`${options.name}:${clientKey}`);
-        } catch {
-          /* ignore */
+          await redisDelRateLimit(bucketKey);
+        } catch (error: any) {
+          console.warn('Unable to clear Redis rate-limit bucket:', error?.message || String(error));
         }
       })();
     }
@@ -1114,35 +1089,37 @@ export function createRateLimiter(options: {
     const identity = getClientIdentity(req);
     const now = Date.now();
     const bucketKey = `${options.name}:${identity.clientKey}`;
-
-    let timestamps: number[];
+    let requestCount: number | null = null;
     if (isRedisConnected()) {
       try {
-        const cached = await redisGetRateLimit(bucketKey);
-        timestamps = (cached || []).filter(ts => now - ts < options.windowMs);
-      } catch {
-        timestamps = [];
-      }
-    } else {
-      timestamps = [];
-    }
-
-    timestamps.push(now);
-
-    if (isRedisConnected()) {
-      try {
-        await redisSetRateLimit(bucketKey, timestamps, windowSecs);
-      } catch {
-        /* ignore */
+        requestCount = await redisConsumeRateLimit(
+          bucketKey,
+          now,
+          options.windowMs,
+          windowSecs,
+          maxTrackedRequests,
+        );
+      } catch (error: any) {
+        console.warn('Redis rate limiter unavailable; using instance-local fallback:', error?.message || String(error));
       }
     }
 
-    const remaining = Math.max(0, options.maxRequests - timestamps.length);
+    if (requestCount === null) {
+      const recentRequests = (memoryRateBuckets.get(bucketKey) || [])
+        .filter(timestamp => now - timestamp < options.windowMs);
+      recentRequests.push(now);
+      if (recentRequests.length > maxTrackedRequests) {
+        recentRequests.splice(0, recentRequests.length - maxTrackedRequests);
+      }
+      memoryRateBuckets.set(bucketKey, recentRequests);
+      requestCount = recentRequests.length;
+    }
+
+    const remaining = Math.max(0, options.maxRequests - requestCount);
     res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
     res.setHeader('X-RateLimit-Remaining', String(remaining));
 
-    const abuseLimit = options.maxRequests * (options.blockOnAbuseMultiplier ?? 2);
-    if (timestamps.length > abuseLimit) {
+    if (requestCount > abuseLimit) {
       const blockedRec = await blockClient(
         identity,
         `Automated flooding / severe rate abuse on ${options.name}`,
@@ -1159,7 +1136,7 @@ export function createRateLimiter(options: {
       });
     }
 
-    if (timestamps.length > options.maxRequests) {
+    if (requestCount > options.maxRequests) {
       await logSecurityEvent(
         'RATE_LIMIT_EXCEEDED',
         'warning',

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User, Student, Teacher, AttendanceRecord, UserRole, Department, Notification } from '../types';
+import { User, Student, Teacher, AttendanceRecord, UserRole, Department, Notification, DashboardDataSummary } from '../types';
 import { MOCK_DEPARTMENTS } from '../constants';
 import Sidebar from './Sidebar';
 import Header from './Header';
@@ -22,6 +22,8 @@ interface DashboardProps {
   notifications: Notification[];
   setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>;
   departments?: Department[];
+  dataSummary?: DashboardDataSummary | null;
+  refreshData: () => Promise<void>;
 }
 
 
@@ -43,6 +45,8 @@ const Dashboard: React.FC<DashboardProps> = ({
     notifications,
     setNotifications,
     departments,
+    dataSummary,
+    refreshData,
 }) => {
   const [activeView, setActiveView] = useState('Dashboard');
   const activeDepartments = (departments && departments.length > 0) ? departments : MOCK_DEPARTMENTS;
@@ -112,6 +116,8 @@ const Dashboard: React.FC<DashboardProps> = ({
             notifications={notifications}
             setNotifications={setNotifications}
             departments={activeDepartments}
+            dataSummary={dataSummary}
+            refreshData={refreshData}
         />;
       default:
         return <div>Invalid user role</div>;

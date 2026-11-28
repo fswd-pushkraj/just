@@ -1,4 +1,5 @@
 import Redis from 'ioredis';
+import { randomBytes } from 'node:crypto';
 
 let redisClient: Redis | null = null;
 let isConnected = false;
@@ -8,6 +9,10 @@ const REDIS_KEY_PREFIX = 'ams:security:';
 
 function keyFor(kind: string, id: string): string {
   return `${REDIS_KEY_PREFIX}${kind}:${id}`;
+}
+
+function indexedKey(kind: string, value: string): string {
+  return keyFor(kind, encodeURIComponent(value));
 }
 
 export async function connectRedis(): Promise<void> {
@@ -92,31 +97,85 @@ export async function redisGetClient(clientKey: string): Promise<any | null> {
 export async function redisSetClient(clientKey: string, record: any, ttlSeconds?: number): Promise<void> {
   if (!isRedisConnected()) return;
   const key = keyFor('client', clientKey);
-  await redisClient!.set(key, JSON.stringify(record));
-  if (ttlSeconds && ttlSeconds > 0) {
-    await redisClient!.expire(key, ttlSeconds);
+  const previous = await redisGetClient(clientKey);
+  const transaction = redisClient!.multi();
+  if (previous?.ip && previous.ip !== record.ip) {
+    transaction.srem(indexedKey('client-ip', previous.ip), clientKey);
   }
+  if (previous?.deviceId && previous.deviceId !== record.deviceId) {
+    transaction.srem(indexedKey('client-device', previous.deviceId), clientKey);
+  }
+  transaction.set(key, JSON.stringify(record));
+  if (record.ip) transaction.sadd(indexedKey('client-ip', record.ip), clientKey);
+  if (record.deviceId) transaction.sadd(indexedKey('client-device', record.deviceId), clientKey);
+  if (ttlSeconds && ttlSeconds > 0) {
+    transaction.expire(key, ttlSeconds);
+  }
+  const results = await transaction.exec();
+  const failed = results?.find(([error]) => error);
+  if (!results || failed) throw failed?.[0] || new Error('Redis client record update did not complete.');
 }
 
 export async function redisDelClient(clientKey: string): Promise<void> {
   if (!isRedisConnected()) return;
-  await redisClient!.del(keyFor('client', clientKey));
+  const previous = await redisGetClient(clientKey);
+  const transaction = redisClient!.multi().del(keyFor('client', clientKey));
+  if (previous?.ip) transaction.srem(indexedKey('client-ip', previous.ip), clientKey);
+  if (previous?.deviceId) transaction.srem(indexedKey('client-device', previous.deviceId), clientKey);
+  const results = await transaction.exec();
+  const failed = results?.find(([error]) => error);
+  if (!results || failed) throw failed?.[0] || new Error('Redis client record deletion did not complete.');
 }
 
-export async function redisGetAllClients(): Promise<any[]> {
+export async function redisGetClientsForIdentity(ip: string, deviceId: string): Promise<any[]> {
   if (!isRedisConnected()) return [];
-  const keys = await redisClient!.keys(`${REDIS_KEY_PREFIX}client:*`);
-  if (keys.length === 0) return [];
-  const values = await redisClient!.mget(keys);
+  const [ipKeys, deviceKeys] = await Promise.all([
+    redisClient!.smembers(indexedKey('client-ip', ip)),
+    deviceId && deviceId !== 'browser-anonymous'
+      ? redisClient!.smembers(indexedKey('client-device', deviceId))
+      : Promise.resolve([]),
+  ]);
+  const clientKeys = [...new Set([...ipKeys, ...deviceKeys])];
+  if (clientKeys.length === 0) return [];
+
+  const values = await redisClient!.mget(clientKeys.map(clientKey => keyFor('client', clientKey)));
   const result: any[] = [];
   for (const raw of values) {
     if (!raw) continue;
     try {
       result.push(JSON.parse(raw));
     } catch {
-      // skip corrupt entries
+      console.warn('Skipping a malformed Redis security client record.');
     }
   }
+  return result;
+}
+
+export async function redisGetAllClients(): Promise<any[]> {
+  if (!isRedisConnected()) return [];
+  const result: any[] = [];
+  let cursor = '0';
+  do {
+    const [nextCursor, keys] = await redisClient!.scan(
+      cursor,
+      'MATCH',
+      `${REDIS_KEY_PREFIX}client:*`,
+      'COUNT',
+      200,
+    );
+    cursor = nextCursor;
+    if (keys.length === 0) continue;
+
+    const values = await redisClient!.mget(keys);
+    for (const raw of values) {
+      if (!raw) continue;
+      try {
+        result.push(JSON.parse(raw));
+      } catch {
+        console.warn('Skipping a malformed Redis security client record.');
+      }
+    }
+  } while (cursor !== '0');
   return result;
 }
 
@@ -185,6 +244,39 @@ export async function redisSetRateLimit(bucketKey: string, timestamps: number[],
   const key = keyFor('ratelimit', bucketKey);
   await redisClient!.set(key, JSON.stringify(timestamps));
   await redisClient!.expire(key, ttlSeconds);
+}
+
+export async function redisConsumeRateLimit(
+  bucketKey: string,
+  now: number,
+  windowMs: number,
+  ttlSeconds: number,
+  maxEntries: number,
+): Promise<number | null> {
+  if (!isRedisConnected()) return null;
+
+  const result = await redisClient!.eval(
+    `
+      redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+      redis.call('ZADD', KEYS[1], ARGV[1], ARGV[3])
+      local count = redis.call('ZCARD', KEYS[1])
+      local maxEntries = tonumber(ARGV[5])
+      if count > maxEntries then
+        redis.call('ZREMRANGEBYRANK', KEYS[1], 0, count - maxEntries - 1)
+        count = maxEntries
+      end
+      redis.call('EXPIRE', KEYS[1], ARGV[4])
+      return count
+    `,
+    1,
+    keyFor('ratelimit', bucketKey),
+    now,
+    now - windowMs,
+    `${now}:${randomBytes(8).toString('hex')}`,
+    ttlSeconds,
+    maxEntries,
+  );
+  return Number(result);
 }
 
 export async function redisDelRateLimit(bucketKey: string): Promise<void> {

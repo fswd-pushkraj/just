@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Student, Teacher, AttendanceRecord, UserRole, StudentYear, StudentDivision, AttendanceStatus, Notification, Department } from '../types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Student, Teacher, AttendanceRecord, UserRole, StudentYear, StudentDivision, AttendanceStatus, Notification, Department, DashboardDataSummary } from '../types';
 import Card from './common/Card';
 import { PlusIcon, TrashIcon, UploadIcon, DownloadIcon } from './common/Icons';
 import { MOCK_DEPARTMENTS } from '../constants';
@@ -8,6 +8,9 @@ import BulkImportModal from './common/BulkImportModal';
 import DownloadReportModal from './common/DownloadReportModal';
 import StudentPromotionModal from './common/StudentPromotionModal';
 import SecurityCenter from './SecurityCenter';
+import { fetchDataPage } from '../utils/dataApi';
+import { getCollectionDelta } from '../utils/collectionDelta';
+import { apiRequest } from '../utils/errorMonitor';
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
 
 let currentDepartments: Department[] = MOCK_DEPARTMENTS;
@@ -23,6 +26,8 @@ interface AdminDashboardProps {
   notifications: Notification[];
   setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>;
   departments?: Department[];
+  dataSummary?: DashboardDataSummary | null;
+  refreshData?: () => Promise<void>;
 }
 
 const UserForm: React.FC<{
@@ -257,7 +262,9 @@ const UserManagement: React.FC<{
     allStudents: Student[],
     allTeachers: Teacher[],
     setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>;
-}> = ({ users, setUsers, userType, attendanceRecords, allStudents, allTeachers, setNotifications }) => {
+    dataSummary?: DashboardDataSummary | null;
+    refreshData?: () => Promise<void>;
+}> = ({ users: initialUsers, setUsers: updateUsersInApp, userType, attendanceRecords, allStudents, allTeachers, setNotifications, dataSummary, refreshData }) => {
     const [showAddForm, setShowAddForm] = useState(false);
     const [editingUser, setEditingUser] = useState<Student | Teacher | null>(null);
     const [isDeleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -272,45 +279,121 @@ const UserManagement: React.FC<{
     const [filterYear, setFilterYear] = useState('');
     const [filterDivision, setFilterDivision] = useState('');
     const [sortConfig, setSortConfig] = useState<SortConfig>(null);
+    const [queriedUsers, setQueriedUsers] = useState<(Student | Teacher)[]>(initialUsers);
+    const queriedUsersRef = useRef(queriedUsers);
+    const [nextCursor, setNextCursor] = useState<string | null>(null);
+    const [hasMorePages, setHasMorePages] = useState(false);
+    const [isLoadingPage, setIsLoadingPage] = useState(false);
+    const pageQueryId = useRef(0);
 
-    const handleConfirmPromotion = () => {
-        const currentYearNum = new Date().getFullYear();
-        const gradCohort = `${currentYearNum - 1}-${currentYearNum.toString().slice(-2)}`;
-        
-        let fyCount = 0;
-        let syCount = 0;
-        let tyCount = 0;
+    const mergeUsers = (current: (Student | Teacher)[], incoming: (Student | Teacher)[]) => {
+        const byId = new Map(current.map(user => [user.id, user]));
+        incoming.forEach(user => byId.set(user.id, user));
+        return Array.from(byId.values());
+    };
 
-        setUsers((prevUsers: (Student | Teacher)[]) => {
-            return prevUsers.map(u => {
-                if (u.role !== UserRole.Student) return u;
-                const student = u as Student;
-                if (student.isGraduated) return student;
+    useEffect(() => {
+        const merged = mergeUsers(queriedUsersRef.current, initialUsers);
+        queriedUsersRef.current = merged;
+        setQueriedUsers(merged);
+    }, [initialUsers]);
 
-                if (student.year === StudentYear.TY) {
-                    tyCount++;
-                    return {
-                        ...student,
-                        isGraduated: true,
-                        graduationYear: gradCohort,
-                    };
-                } else if (student.year === StudentYear.SY) {
-                    syCount++;
-                    return {
-                        ...student,
-                        year: StudentYear.TY,
-                    };
-                } else if (student.year === StudentYear.FY) {
-                    fyCount++;
-                    return {
-                        ...student,
-                        year: StudentYear.SY,
-                    };
-                }
-                return student;
-            });
+    const users = queriedUsers;
+    const setUsers: React.Dispatch<React.SetStateAction<(Student | Teacher)[]>> = action => {
+        const previous = queriedUsersRef.current;
+        const next = typeof action === 'function' ? action(previous) : action;
+        queriedUsersRef.current = next;
+        setQueriedUsers(next);
+
+        const delta = getCollectionDelta(previous, next);
+        if (delta.upserts.length === 0 && delta.deletedIds.length === 0) return;
+        const deletedOutsideInitialPage = delta.deletedIds.filter(
+            id => !initialUsers.some(user => user.id === id),
+        );
+        if (deletedOutsideInitialPage.length > 0) {
+            const resource = userType === 'Student' ? 'students' : 'teachers';
+            const collectionKey = userType === 'Student' ? 'students' : 'teachers';
+            void apiRequest(
+                `/api/${resource}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ [collectionKey]: [], deletedIds: deletedOutsideInitialPage }),
+                },
+                `Delete ${userType} Records`,
+            );
+        }
+        updateUsersInApp((current: (Student | Teacher)[]) => {
+            const byId = new Map(current.map(user => [user.id, user]));
+            delta.deletedIds.forEach(id => byId.delete(id));
+            delta.upserts.forEach(user => byId.set(user.id, user));
+            return Array.from(byId.values());
         });
+    };
 
+    const buildPageParameters = () => ({
+        search: searchQuery.trim() || undefined,
+        departmentId: filterDepartment || undefined,
+        ...(userType === 'Student' ? {
+            year: filterYear || undefined,
+            division: filterDivision || undefined,
+            isGraduated: filterEnrollmentStatus === 'active'
+                ? 'false'
+                : filterEnrollmentStatus === 'graduated' ? 'true' : undefined,
+        } : {}),
+    });
+
+    useEffect(() => {
+        const queryId = ++pageQueryId.current;
+        setIsLoadingPage(true);
+        fetchDataPage<Student | Teacher>(userType === 'Student' ? 'students' : 'teachers', buildPageParameters())
+            .then(page => {
+                if (queryId !== pageQueryId.current) return;
+                if (page) {
+                    const merged = mergeUsers(queriedUsersRef.current, page.items);
+                    queriedUsersRef.current = merged;
+                    setQueriedUsers(merged);
+                    setNextCursor(page.nextCursor);
+                    setHasMorePages(page.hasMore);
+                } else {
+                    setNextCursor(null);
+                    setHasMorePages(false);
+                }
+                setIsLoadingPage(false);
+            })
+            .catch(error => {
+                if (queryId !== pageQueryId.current) return;
+                console.error('Unable to load user page:', error);
+                setIsLoadingPage(false);
+            });
+    }, [userType, searchQuery, filterDepartment, filterYear, filterDivision, filterEnrollmentStatus]);
+
+    const handleLoadMoreUsers = async () => {
+        if (!nextCursor || isLoadingPage) return;
+        setIsLoadingPage(true);
+        const page = await fetchDataPage<Student | Teacher>(
+            userType === 'Student' ? 'students' : 'teachers',
+            { ...buildPageParameters(), cursor: nextCursor },
+        );
+        if (page) {
+            const merged = mergeUsers(queriedUsersRef.current, page.items);
+            queriedUsersRef.current = merged;
+            setQueriedUsers(merged);
+            setNextCursor(page.nextCursor);
+            setHasMorePages(page.hasMore);
+        }
+        setIsLoadingPage(false);
+    };
+
+    const handleConfirmPromotion = async () => {
+        const result = await apiRequest<{ success: boolean; promoted: { fy: number; sy: number; ty: number } }>(
+            '/api/students/promote',
+            { method: 'POST' },
+            'Promote Student Cohorts',
+        );
+        if (!result.ok || !result.data?.success) return;
+
+        const { fy: fyCount, sy: syCount, ty: tyCount } = result.data.promoted;
         const totalPromoted = fyCount + syCount + tyCount;
         const todayStr = new Date().toISOString();
         
@@ -326,6 +409,7 @@ const UserManagement: React.FC<{
 
         setPromotionModalOpen(false);
         setPromotionSuccessToast(`Academic Year Upgrade executed successfully! ${totalPromoted} students updated across all departments.`);
+        await refreshData?.();
         setTimeout(() => {
             setPromotionSuccessToast('');
         }, 6000);
@@ -682,14 +766,7 @@ const UserManagement: React.FC<{
                     <button onClick={resetFilters} className="text-xs font-semibold text-slate-600 hover:text-emerald-700 transition-colors">Clear Filters</button>
                     {userType === 'Student' && (
                         <div className="flex items-center gap-3 text-[11px] font-mono text-slate-500">
-                            <span className="inline-flex items-center gap-1.5">
-                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                                Active: {allStudents.filter(s => !s.isGraduated).length}
-                            </span>
-                            <span className="inline-flex items-center gap-1.5">
-                                <span className="w-2 h-2 rounded-full bg-slate-400"></span>
-                                Graduated: {allStudents.filter(s => s.isGraduated).length}
-                            </span>
+                            Loaded {users.length} student records
                         </div>
                     )}
                 </div>
@@ -778,6 +855,16 @@ const UserManagement: React.FC<{
                     </tbody>
                 </table>
             </div>
+            {hasMorePages && (
+                <button
+                    type="button"
+                    onClick={handleLoadMoreUsers}
+                    disabled={isLoadingPage}
+                    className="w-full min-h-[42px] mt-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                    {isLoadingPage ? 'Loading records…' : `Load next 100 ${userType.toLowerCase()} records`}
+                </button>
+            )}
              <ConfirmationModal isOpen={isDeleteModalOpen} onClose={() => setDeleteModalOpen(false)} onConfirm={confirmRemoveUser} title={`Delete ${userType}`} message={`Are you sure you want to permanently delete this ${userType.toLowerCase()}? This action cannot be undone.`} confirmButtonText="Delete" confirmButtonColor="red"/>
              {userType === 'Student' && (
                 <>
@@ -785,14 +872,15 @@ const UserManagement: React.FC<{
                         isOpen={isImportModalOpen} 
                         onClose={() => setImportModalOpen(false)}
                         onImport={handleImportStudents}
-                        existingStudents={allStudents as Student[]}
+                        existingStudents={users.filter(user => user.role === UserRole.Student) as Student[]}
                     />
                     <StudentPromotionModal
                         isOpen={isPromotionModalOpen}
                         onClose={() => setPromotionModalOpen(false)}
                         onConfirmPromotion={handleConfirmPromotion}
-                        students={allStudents as Student[]}
+                        students={users.filter(user => user.role === UserRole.Student) as Student[]}
                         departments={getAdminDepartments()}
+                        dataSummary={dataSummary}
                     />
                 </>
             )}
@@ -814,6 +902,99 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
     const [filterAttendanceRange, setFilterAttendanceRange] = useState('');
     const [sortConfig, setSortConfig] = useState<LowAttendanceSortConfig>({ key: 'attendancePercentage', direction: 'asc' });
     const [isDownloadModalOpen, setDownloadModalOpen] = useState(false);
+    const [downloadRows, setDownloadRows] = useState<Record<string, string | number>[]>([]);
+    const [overview, setOverview] = useState<{
+        summary: { overallPercentage: number; todaysAbsences: number; lowCount: number; criticalCount: number };
+        byDepartment: { name: string; attendance: number }[];
+        byYear: { name: string; attendance: number }[];
+    } | null>(null);
+    const [serverLowAttendance, setServerLowAttendance] = useState<LowAttendanceStudent[] | null>(null);
+    const [nextLowAttendanceCursor, setNextLowAttendanceCursor] = useState<string | null>(null);
+    const [hasMoreLowAttendance, setHasMoreLowAttendance] = useState(false);
+    const [isLoadingLowAttendance, setIsLoadingLowAttendance] = useState(false);
+    const reportQueryId = useRef(0);
+
+    const buildLowAttendanceParameters = () => ({
+        timeRange,
+        search: searchQuery.trim() || undefined,
+        departmentId: filterDepartment || undefined,
+        year: filterYear || undefined,
+        division: filterDivision || undefined,
+        range: filterAttendanceRange || undefined,
+    });
+
+    useEffect(() => {
+        let active = true;
+        apiRequest<any>(`/api/data?resource=attendanceOverview&timeRange=${timeRange}`, undefined, 'Load attendance summary')
+            .then(result => {
+                if (active && result.ok && result.data?.connected) setOverview(result.data);
+            });
+        return () => {
+            active = false;
+        };
+    }, [timeRange]);
+
+    useEffect(() => {
+        const queryId = ++reportQueryId.current;
+        setIsLoadingLowAttendance(true);
+        fetchDataPage<LowAttendanceStudent>('lowAttendance', buildLowAttendanceParameters())
+            .then(page => {
+                if (queryId !== reportQueryId.current) return;
+                if (page) {
+                    setServerLowAttendance(page.items);
+                    setNextLowAttendanceCursor(page.nextCursor);
+                    setHasMoreLowAttendance(page.hasMore);
+                } else {
+                    setServerLowAttendance(null);
+                    setNextLowAttendanceCursor(null);
+                    setHasMoreLowAttendance(false);
+                }
+                setIsLoadingLowAttendance(false);
+            })
+            .catch(error => {
+                if (queryId !== reportQueryId.current) return;
+                console.error('Unable to load low-attendance report:', error);
+                setIsLoadingLowAttendance(false);
+            });
+    }, [timeRange, searchQuery, filterDepartment, filterYear, filterDivision, filterAttendanceRange]);
+
+    const handleLoadMoreLowAttendance = async () => {
+        if (!nextLowAttendanceCursor || isLoadingLowAttendance) return;
+        setIsLoadingLowAttendance(true);
+        const page = await fetchDataPage<LowAttendanceStudent>('lowAttendance', {
+            ...buildLowAttendanceParameters(),
+            cursor: nextLowAttendanceCursor,
+        });
+        if (page) {
+            setServerLowAttendance(previous => [...(previous || []), ...page.items]);
+            setNextLowAttendanceCursor(page.nextCursor);
+            setHasMoreLowAttendance(page.hasMore);
+        }
+        setIsLoadingLowAttendance(false);
+    };
+
+    const handleOpenDownload = async () => {
+        let records = serverLowAttendance || sortedAndFilteredLowAttendanceStudents;
+        let cursor = nextLowAttendanceCursor;
+        while (cursor) {
+            const page = await fetchDataPage<LowAttendanceStudent>('lowAttendance', {
+                ...buildLowAttendanceParameters(),
+                cursor,
+            });
+            if (!page) return;
+            records = [...records, ...page.items];
+            cursor = page.nextCursor;
+        }
+        setDownloadRows(records.map(student => ({
+            Name: student.name,
+            'Roll No.': student.rollNumber,
+            Department: getAdminDepartments().find(dept => dept.id === student.departmentId)?.name || 'N/A',
+            Year: student.year,
+            Division: student.division,
+            'Attendance (%)': student.attendancePercentage.toFixed(2),
+        })));
+        setDownloadModalOpen(true);
+    };
 
     const filteredRecords = useMemo(() => {
         if (timeRange === 'all') return attendanceRecords;
@@ -854,21 +1035,28 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
 
         const overallPercentage = filteredRecords.length > 0 ? (totalPresent / filteredRecords.length) * 100 : 0;
 
-        return {
+        const localSummary = {
             overallPercentage: overallPercentage.toFixed(2),
             todaysAbsences,
             lowCount,
             criticalCount,
         };
-    }, [students, studentStats, filteredRecords, attendanceRecords]);
+        return overview ? {
+            overallPercentage: overview.summary.overallPercentage.toFixed(2),
+            todaysAbsences: overview.summary.todaysAbsences,
+            lowCount: overview.summary.lowCount,
+            criticalCount: overview.summary.criticalCount,
+        } : localSummary;
+    }, [students, studentStats, filteredRecords, attendanceRecords, overview]);
 
     const lowAttendanceStudents = useMemo(() => {
+        if (serverLowAttendance) return serverLowAttendance;
         return students.map(student => {
             const stats = studentStats.get(student.id);
             const percentage = (stats && stats.total > 0) ? (stats.present / stats.total) * 100 : -1; // -1 for no records
             return { ...student, attendancePercentage: percentage };
         }).filter(s => s.attendancePercentage !== -1 && s.attendancePercentage < 75);
-    }, [students, studentStats]);
+    }, [students, studentStats, serverLowAttendance]);
 
     const sortedAndFilteredLowAttendanceStudents = useMemo(() => {
         let filtered = lowAttendanceStudents.filter(s => 
@@ -897,17 +1085,6 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
         return filtered;
     }, [lowAttendanceStudents, searchQuery, filterDepartment, filterYear, filterDivision, filterAttendanceRange, sortConfig]);
 
-    const dataForDownload = useMemo(() => {
-        return sortedAndFilteredLowAttendanceStudents.map(student => ({
-            "Name": student.name,
-            "Roll No.": student.rollNumber,
-            "Department": getAdminDepartments().find(d => d.id === student.departmentId)?.name || 'N/A',
-            "Year": student.year,
-            "Division": student.division,
-            "Attendance (%)": student.attendancePercentage.toFixed(2),
-        }));
-    }, [sortedAndFilteredLowAttendanceStudents]);
-
     const requestSort = (key: LowAttendanceSortKeys) => {
         let direction: 'asc' | 'desc' = 'asc';
         if (sortConfig && sortConfig.key === key && sortConfig.direction === 'asc') direction = 'desc';
@@ -920,6 +1097,7 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
     };
 
     const chartDataByDept = useMemo(() => {
+        if (overview) return overview.byDepartment;
         const deptStats = getAdminDepartments().map(dept => {
             const deptStudents = students.filter(s => s.departmentId === dept.id);
             let totalPresent = 0;
@@ -935,9 +1113,10 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
             return { name: dept.name, attendance: parseFloat(attendance.toFixed(2)) };
         });
         return deptStats;
-    }, [students, studentStats]);
+    }, [students, studentStats, overview]);
 
     const chartDataByYear = useMemo(() => {
+        if (overview) return overview.byYear;
         return Object.values(StudentYear).map(year => {
             const yearStudents = students.filter(s => s.year === year);
             let totalPresent = 0, totalRecords = 0;
@@ -951,7 +1130,7 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
             const attendance = totalRecords > 0 ? (totalPresent / totalRecords) * 100 : 0;
             return { name: year, attendance: parseFloat(attendance.toFixed(2)) };
         });
-    }, [students, studentStats]);
+    }, [students, studentStats, overview]);
 
     return (
         <div className="space-y-6">
@@ -1018,7 +1197,7 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
                         <p className="text-xs text-slate-500">Defaulter list requiring guardian alerts and remediation</p>
                     </div>
                     <button
-                        onClick={() => setDownloadModalOpen(true)}
+                        onClick={handleOpenDownload}
                         disabled={sortedAndFilteredLowAttendanceStudents.length === 0}
                         className="min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 transition-all active:scale-98 flex items-center justify-center gap-2 shadow-xs"
                     >
@@ -1110,11 +1289,21 @@ const AllReportsDashboard: React.FC<{ students: Student[], attendanceRecords: At
                         </tbody>
                     </table>
                 </div>
+                {hasMoreLowAttendance && (
+                    <button
+                        type="button"
+                        onClick={handleLoadMoreLowAttendance}
+                        disabled={isLoadingLowAttendance}
+                        className="w-full min-h-[42px] mt-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                        {isLoadingLowAttendance ? 'Loading report records…' : 'Load next 100 report records'}
+                    </button>
+                )}
             </Card>
             <DownloadReportModal
                 isOpen={isDownloadModalOpen}
                 onClose={() => setDownloadModalOpen(false)}
-                data={dataForDownload}
+                data={downloadRows}
                 filenamePrefix={`Low-Attendance-Report-${new Date().toISOString().split('T')[0]}`}
             />
         </div>
@@ -1131,23 +1320,49 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   setTeachers, 
   notifications, 
   setNotifications,
-  departments 
+  departments,
+  dataSummary,
+  refreshData,
 }) => {
   const depts = (departments && departments.length > 0) ? departments : MOCK_DEPARTMENTS;
   currentDepartments = depts;
   
-  const studentDeptData = useMemo(() => depts.map(dept => ({ name: dept.name, value: students.filter(s => s.departmentId === dept.id && !s.isGraduated).length })), [students, depts]);
-  const studentYearData = useMemo(() => Object.values(StudentYear).map(year => ({ name: year, value: students.filter(s => s.year === year && !s.isGraduated).length })), [students]);
+  const studentDeptData = useMemo(() => dataSummary
+    ? depts.map(dept => ({
+        name: dept.name,
+        value: dataSummary.studentsByDepartment.find(item => item._id === dept.id)?.active || 0,
+      }))
+    : depts.map(dept => ({ name: dept.name, value: students.filter(s => s.departmentId === dept.id && !s.isGraduated).length })),
+  [students, depts, dataSummary]);
+  const studentYearData = useMemo(() => dataSummary
+    ? Object.values(StudentYear).map(year => ({
+        name: year,
+        value: dataSummary.studentsByYear.find(item => item._id === year)?.total || 0,
+      }))
+    : Object.values(StudentYear).map(year => ({ name: year, value: students.filter(s => s.year === year && !s.isGraduated).length })),
+  [students, dataSummary]);
   const teacherDeptData = useMemo(() => {
+    if (dataSummary) {
+      return depts.map(dept => ({
+        name: dept.name,
+        value: dataSummary.teachersByDepartment.find(item => item._id === dept.id)?.total || 0,
+      }));
+    }
     const counts = depts.reduce((acc, dept) => ({ ...acc, [dept.name]: 0 }), {} as Record<string, number>);
     teachers.forEach(teacher => teacher.departments.forEach(deptId => { const dept = depts.find(d => d.id === deptId); if (dept) counts[dept.name]++; }));
     return Object.entries(counts).map(([name, value]) => ({ name, value }));
-  }, [teachers, depts]);
+  }, [teachers, depts, dataSummary]);
   const teacherYearData = useMemo(() => {
+    if (dataSummary) {
+      return Object.values(StudentYear).map(year => ({
+        name: year,
+        value: dataSummary.teachersByYear.find(item => item._id === year)?.total || 0,
+      }));
+    }
     const counts = Object.values(StudentYear).reduce((acc, year) => ({...acc, [year]: 0}), {} as Record<string, number>);
     teachers.forEach(teacher => teacher.assignedYears.forEach(year => counts[year]++));
     return Object.entries(counts).map(([name, value]) => ({ name, value }));
-  }, [teachers]);
+  }, [teachers, dataSummary]);
 
   const COLORS_DEPT = ['#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
   const COLORS_YEAR = ['#6366f1', '#22c55e', '#facc15'];
@@ -1176,10 +1391,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <Card>
                         <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled Students</span>
                         <div className="flex flex-wrap items-baseline gap-2 mt-2">
-                            <p className="text-3xl sm:text-4xl font-mono font-bold text-slate-900 tracking-tight">{students.filter(s => !s.isGraduated).length}</p>
-                            {students.some(s => s.isGraduated) && (
+                            <p className="text-3xl sm:text-4xl font-mono font-bold text-slate-900 tracking-tight">
+                                {dataSummary?.studentsByDepartment.reduce((total, item) => total + item.active, 0) ?? students.filter(s => !s.isGraduated).length}
+                            </p>
+                            {(dataSummary?.studentsByDepartment.some(item => item.graduated > 0) ?? students.some(s => s.isGraduated)) && (
                                 <span className="text-xs font-mono font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                                    +{students.filter(s => s.isGraduated).length} Graduated Alumni
+                                    +{dataSummary?.studentsByDepartment.reduce((total, item) => total + item.graduated, 0) ?? students.filter(s => s.isGraduated).length} Graduated Alumni
                                 </span>
                             )}
                         </div>
@@ -1187,7 +1404,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </Card>
                     <Card>
                         <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Faculty & Lecturers</span>
-                        <p className="text-3xl sm:text-4xl font-mono font-bold text-slate-900 tracking-tight mt-2">{teachers.length}</p>
+                        <p className="text-3xl sm:text-4xl font-mono font-bold text-slate-900 tracking-tight mt-2">{dataSummary?.counts.teachers ?? teachers.length}</p>
                         <p className="text-xs text-slate-500 mt-1">Appointed teaching and review faculty members</p>
                     </Card>
                 </div>
@@ -1212,9 +1429,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
         );
       case 'Manage Students':
-        return <UserManagement users={students} setUsers={setStudents} userType="Student" attendanceRecords={attendanceRecords} allStudents={students} allTeachers={teachers} setNotifications={setNotifications} />;
+        return <UserManagement users={students} setUsers={setStudents} userType="Student" attendanceRecords={attendanceRecords} allStudents={students} allTeachers={teachers} setNotifications={setNotifications} dataSummary={dataSummary} refreshData={refreshData} />;
       case 'Manage Teachers':
-        return <UserManagement users={teachers} setUsers={setTeachers} userType="Teacher" allStudents={students} allTeachers={teachers} setNotifications={setNotifications} />;
+        return <UserManagement users={teachers} setUsers={setTeachers} userType="Teacher" allStudents={students} allTeachers={teachers} setNotifications={setNotifications} dataSummary={dataSummary} refreshData={refreshData} />;
       case 'All Reports':
         return <AllReportsDashboard students={students} attendanceRecords={attendanceRecords} />;
       case 'Security Center':

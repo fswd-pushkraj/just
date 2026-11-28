@@ -13,6 +13,7 @@ import {
   clearSecurityBlock,
   clearClientSessionToken,
 } from './utils/errorMonitor';
+import { chunkCollectionDelta, getCollectionDelta } from './utils/collectionDelta';
 import {
   MOCK_STUDENTS,
   MOCK_TEACHERS,
@@ -22,7 +23,7 @@ import {
   MOCK_TERM_WORK,
   MOCK_APPLICATIONS,
 } from './constants';
-import { User, Student, Teacher, AttendanceRecord, Notification, TermWorkRecord, StudentApplication, Department } from './types';
+import { User, Student, Teacher, AttendanceRecord, Notification, TermWorkRecord, StudentApplication, Department, DashboardDataSummary } from './types';
 import './index.css';
 
 // Helper hook for localStorage persistence
@@ -63,6 +64,7 @@ const App: React.FC = () => {
   const [departments, setDepartments] = usePersistentState<Department[]>('departments', MOCK_DEPARTMENTS);
 
   const [, setIsDbConnected] = useState<boolean>(false);
+  const [dataSummary, setDataSummary] = useState<DashboardDataSummary | null>(null);
 
   // Refs to compute next state cleanly outside StrictMode double-invoked updaters
   const studentsRef = useRef(students);
@@ -97,20 +99,30 @@ const App: React.FC = () => {
   };
 
   const loadDataFromDb = async () => {
-    const result = await apiRequest<any>('/api/data', undefined, 'Database Hydration');
-    if (result.ok && result.data) {
-      const data = result.data;
+    const resources = [
+      'students',
+      'teachers',
+      'attendance',
+      'notifications',
+      'termWork',
+      'applications',
+      'departments',
+    ] as const;
+    const [summaryResult, ...pageResults] = await Promise.all([
+      apiRequest<any>('/api/data', undefined, 'Database Summary'),
+      ...resources.map(resource =>
+        apiRequest<any>(`/api/data?resource=${resource}&limit=100`, undefined, `Load ${resource}`),
+      ),
+    ]);
+
+    if (summaryResult.ok && summaryResult.data) {
+      const data = summaryResult.data;
       if (data.connected) {
         setIsDbConnected(true);
-        if (Array.isArray(data.students) && data.students.length > 0) setStudents(data.students);
-        if (Array.isArray(data.teachers) && data.teachers.length > 0) setTeachers(data.teachers);
-        if (Array.isArray(data.attendanceRecords) && data.attendanceRecords.length > 0) setAttendanceRecords(data.attendanceRecords);
-        if (Array.isArray(data.notifications) && data.notifications.length > 0) setNotifications(data.notifications);
-        if (Array.isArray(data.termWorkRecords) && data.termWorkRecords.length > 0) setTermWorkRecords(data.termWorkRecords);
-        if (Array.isArray(data.applications) && data.applications.length > 0) setApplications(data.applications);
-        if (Array.isArray(data.departments) && data.departments.length > 0) setDepartments(data.departments);
+        setDataSummary(data.summary || null);
       } else {
         setIsDbConnected(false);
+        setDataSummary(null);
         if (data.error) {
           reportAppError({
             title: 'Database Connection Issue',
@@ -124,6 +136,16 @@ const App: React.FC = () => {
         }
       }
     }
+
+    const [studentsPage, teachersPage, attendancePage, notificationsPage, termWorkPage, applicationsPage, departmentsPage] =
+      pageResults.map(result => result.ok && result.data?.connected ? result.data.items : null);
+    if (Array.isArray(studentsPage)) setStudents(studentsPage);
+    if (Array.isArray(teachersPage)) setTeachers(teachersPage);
+    if (Array.isArray(attendancePage)) setAttendanceRecords(attendancePage);
+    if (Array.isArray(notificationsPage)) setNotifications(notificationsPage);
+    if (Array.isArray(termWorkPage)) setTermWorkRecords(termWorkPage);
+    if (Array.isArray(applicationsPage)) setApplications(applicationsPage);
+    if (Array.isArray(departmentsPage)) setDepartments(departmentsPage);
   };
 
   useEffect(() => {
@@ -204,64 +226,63 @@ const App: React.FC = () => {
     );
   };
 
+  const persistCollectionDelta = async <T extends { id: string }>(
+    endpoint: string,
+    collectionKey: string,
+    previous: T[],
+    next: T[],
+    label: string,
+  ) => {
+    const delta = getCollectionDelta(previous, next);
+    for (const batch of chunkCollectionDelta(delta)) {
+      const records = batch.upserts;
+      const deletedIds = batch.deletedIds;
+      const payload = {
+        [collectionKey]: records,
+        deletedIds,
+      };
+      await apiRequest(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        label,
+      );
+    }
+  };
+
   const handleSetAttendanceRecords: React.Dispatch<React.SetStateAction<AttendanceRecord[]>> = (action) => {
-    const next = typeof action === 'function' ? action(attendanceRef.current) : action;
+    const previous = attendanceRef.current;
+    const next = typeof action === 'function' ? action(previous) : action;
     attendanceRef.current = next;
     setAttendanceRecords(next);
-    apiRequest(
-      '/api/attendance',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ records: next }),
-      },
-      'Save Attendance'
-    );
+    void persistCollectionDelta('/api/attendance', 'records', previous, next, 'Save Attendance');
   };
 
   const handleSetStudents: React.Dispatch<React.SetStateAction<Student[]>> = (action) => {
-    const next = typeof action === 'function' ? action(studentsRef.current) : action;
+    const previous = studentsRef.current;
+    const next = typeof action === 'function' ? action(previous) : action;
     studentsRef.current = next;
     setStudents(next);
-    apiRequest(
-      '/api/students',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ students: next }),
-      },
-      'Save Student Records'
-    );
+    void persistCollectionDelta('/api/students', 'students', previous, next, 'Save Student Records');
   };
 
   const handleSetTeachers: React.Dispatch<React.SetStateAction<Teacher[]>> = (action) => {
-    const next = typeof action === 'function' ? action(teachersRef.current) : action;
+    const previous = teachersRef.current;
+    const next = typeof action === 'function' ? action(previous) : action;
     teachersRef.current = next;
     setTeachers(next);
-    apiRequest(
-      '/api/teachers',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ teachers: next }),
-      },
-      'Save Faculty Records'
-    );
+    void persistCollectionDelta('/api/teachers', 'teachers', previous, next, 'Save Faculty Records');
   };
 
   const handleSetNotifications: React.Dispatch<React.SetStateAction<Notification[]>> = (action) => {
-    const next = typeof action === 'function' ? action(notificationsRef.current) : action;
+    const previous = notificationsRef.current;
+    const next = typeof action === 'function' ? action(previous) : action;
     notificationsRef.current = next;
     setNotifications(next);
-    apiRequest(
-      '/api/notifications',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notifications: next }),
-      },
-      'Save Notifications'
-    );
+    void persistCollectionDelta('/api/notifications', 'notifications', previous, next, 'Save Notifications');
   };
 
   return (
@@ -282,6 +303,8 @@ const App: React.FC = () => {
           notifications={notifications}
           setNotifications={handleSetNotifications}
           departments={departments}
+          dataSummary={dataSummary}
+          refreshData={loadDataFromDb}
         />
       ) : showStaffLogin ? (
         <LoginComponent

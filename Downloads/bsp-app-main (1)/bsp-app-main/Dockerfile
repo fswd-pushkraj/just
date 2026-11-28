@@ -9,8 +9,8 @@ FROM node:20-alpine AS builder
 WORKDIR /app
 
 # Install ALL dependencies (including dev) needed for Vite build
-COPY package.json bun.lock* ./
-RUN npm install
+COPY package.json package-lock.json bun.lock* ./
+RUN npm ci
 
 # Copy source and build the Vite client bundle
 COPY . .
@@ -26,8 +26,8 @@ ENV NODE_ENV=production
 ENV PORT=3000
 
 # Only runtime dependencies are needed
-COPY package.json bun.lock* ./
-RUN npm install --omit=dev
+COPY package.json package-lock.json bun.lock* ./
+RUN npm ci --omit=dev
 
 # Copy built assets from builder
 COPY --from=builder /app/dist ./dist

@@ -4,6 +4,7 @@ import Card from './common/Card';
 import { CheckCircleIcon, XCircleIcon } from './common/Icons';
 import { MOCK_DEPARTMENTS } from '../constants';
 import ConfirmationModal from './common/ConfirmationModal';
+import { fetchDataPage } from '../utils/dataApi';
 
 interface TeacherSelectionProps {
   teacher: Teacher;
@@ -20,6 +21,12 @@ type StudentAttendance = {
     status: AttendanceStatus;
 };
 
+type StudentAttendanceStats = {
+    studentId: string;
+    total: number;
+    present: number;
+};
+
 const TeacherSelection: React.FC<TeacherSelectionProps> = ({ teacher, students, attendanceRecords, setAttendanceRecords, teacherDepartments, notifications, setNotifications }) => {
     const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('');
     const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -27,6 +34,14 @@ const TeacherSelection: React.FC<TeacherSelectionProps> = ({ teacher, students, 
     const [selectedYear, setSelectedYear] = useState<StudentYear | ''>('');
     const [selectedStudents, setSelectedStudents] = useState<string[]>([]);
     const [submissionStatus, setSubmissionStatus] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+    const [classStudents, setClassStudents] = useState<Student[]>([]);
+    const [classAttendanceRecords, setClassAttendanceRecords] = useState<AttendanceRecord[]>([]);
+    const [classAttendanceStats, setClassAttendanceStats] = useState<Map<string, StudentAttendanceStats>>(new Map());
+    const [studentCursor, setStudentCursor] = useState<string | null>(null);
+    const [attendanceCursor, setAttendanceCursor] = useState<string | null>(null);
+    const [statsCursor, setStatsCursor] = useState<string | null>(null);
+    const [hasMoreStudents, setHasMoreStudents] = useState(false);
+    const [isLoadingRoster, setIsLoadingRoster] = useState(false);
     
     const divisionsInClass = useMemo(() => {
         if (!selectedDepartmentId || !selectedYear) return [];
@@ -39,24 +54,141 @@ const TeacherSelection: React.FC<TeacherSelectionProps> = ({ teacher, students, 
         setSelectedDivision('');
     }, [selectedDepartmentId, selectedYear]);
 
-    const studentsToDisplay = useMemo(() => {
-        if (!selectedDepartmentId || !selectedYear || !selectedDivision) return [];
-        return students.filter(s => s.departmentId === selectedDepartmentId && s.division === selectedDivision && s.year === selectedYear);
-    }, [students, selectedDepartmentId, selectedDivision, selectedYear]);
+    const studentsToDisplay = classStudents;
 
-    const getInitialAttendance = (): StudentAttendance[] => {
-        return studentsToDisplay.map(student => {
-            const record = attendanceRecords.find(r => r.studentId === student.id && r.date === selectedDate);
-            return { studentId: student.id, status: record ? record.status : AttendanceStatus.Present };
+    useEffect(() => {
+        let cancelled = false;
+        if (!selectedDepartmentId || !selectedYear || !selectedDivision) {
+            setClassStudents([]);
+            setClassAttendanceRecords([]);
+            setClassAttendanceStats(new Map());
+            setAttendance([]);
+            setStudentCursor(null);
+            setAttendanceCursor(null);
+            setStatsCursor(null);
+            setHasMoreStudents(false);
+            return;
+        }
+
+        const parameters = {
+            departmentId: selectedDepartmentId,
+            year: selectedYear,
+            division: selectedDivision,
+        };
+        setClassStudents([]);
+        setClassAttendanceRecords([]);
+        setClassAttendanceStats(new Map());
+        setAttendance([]);
+        setSelectedStudents([]);
+        setIsLoadingRoster(true);
+        Promise.all([
+            fetchDataPage<Student>('students', parameters),
+            fetchDataPage<AttendanceRecord>('attendance', { ...parameters, date: selectedDate }),
+            fetchDataPage<StudentAttendanceStats>('attendanceStats', parameters),
+        ]).then(([studentPage, attendancePage, statsPage]) => {
+            if (cancelled) return;
+            if (studentPage) {
+                setClassStudents(studentPage.items);
+                setStudentCursor(studentPage.nextCursor);
+                setHasMoreStudents(studentPage.hasMore);
+            } else {
+                setClassStudents(students.filter(student =>
+                    student.departmentId === selectedDepartmentId &&
+                    student.year === selectedYear &&
+                    student.division === selectedDivision
+                ));
+                setStudentCursor(null);
+                setHasMoreStudents(false);
+            }
+            if (attendancePage) {
+                setClassAttendanceRecords(attendancePage.items);
+                setAttendanceCursor(attendancePage.nextCursor);
+            } else {
+                setClassAttendanceRecords(attendanceRecords.filter(record =>
+                    record.date === selectedDate &&
+                    students.some(student =>
+                        student.departmentId === selectedDepartmentId &&
+                        student.year === selectedYear &&
+                        student.division === selectedDivision &&
+                        student.id === record.studentId
+                    )
+                ));
+                setAttendanceCursor(null);
+            }
+            if (statsPage) {
+                setClassAttendanceStats(new Map(statsPage.items.map(stat => [stat.studentId, stat])));
+                setStatsCursor(statsPage.nextCursor);
+            } else {
+                setStatsCursor(null);
+            }
+            setIsLoadingRoster(false);
+        }).catch(error => {
+            if (cancelled) return;
+            console.error('Unable to load attendance roster:', error);
+            setIsLoadingRoster(false);
         });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedDepartmentId, selectedYear, selectedDivision, selectedDate]);
+
+    const handleLoadMoreStudents = async () => {
+        if (!studentCursor || isLoadingRoster) return;
+        setIsLoadingRoster(true);
+        const parameters = {
+            departmentId: selectedDepartmentId,
+            year: selectedYear,
+            division: selectedDivision,
+            cursor: studentCursor,
+        };
+        const [studentPage, attendancePage, statsPage] = await Promise.all([
+            fetchDataPage<Student>('students', parameters),
+            attendanceCursor
+                ? fetchDataPage<AttendanceRecord>('attendance', {
+                    departmentId: selectedDepartmentId,
+                    year: selectedYear,
+                    division: selectedDivision,
+                    date: selectedDate,
+                    cursor: attendanceCursor,
+                  })
+                : Promise.resolve(null),
+            statsCursor
+                  ? fetchDataPage<StudentAttendanceStats>('attendanceStats', { ...parameters, cursor: statsCursor })
+                  : Promise.resolve(null),
+        ]);
+        if (studentPage) {
+            setClassStudents(previous => [...previous, ...studentPage.items]);
+            setStudentCursor(studentPage.nextCursor);
+            setHasMoreStudents(studentPage.hasMore);
+        }
+        if (attendancePage) {
+            setClassAttendanceRecords(previous => [...previous, ...attendancePage.items]);
+            setAttendanceCursor(attendancePage.nextCursor);
+        }
+        if (statsPage) {
+            setClassAttendanceStats(previous => {
+                const next = new Map(previous);
+                statsPage.items.forEach(stat => next.set(stat.studentId, stat));
+                return next;
+            });
+            setStatsCursor(statsPage.nextCursor);
+        }
+        setIsLoadingRoster(false);
     };
-    
-    const [attendance, setAttendance] = useState<StudentAttendance[]>(getInitialAttendance);
+
+    const [attendance, setAttendance] = useState<StudentAttendance[]>([]);
     
     useEffect(() => {
-        setAttendance(getInitialAttendance());
-        setSelectedStudents([]); 
-    }, [selectedDepartmentId, selectedDate, selectedDivision, selectedYear, studentsToDisplay]);
+        const previousStatuses = new Map(attendance.map(record => [record.studentId, record.status]));
+        setAttendance(studentsToDisplay.map(student => ({
+            studentId: student.id,
+            status: previousStatuses.get(student.id)
+              || classAttendanceRecords.find(record => record.studentId === student.id && record.date === selectedDate)?.status
+              || AttendanceStatus.Present,
+        })));
+        setSelectedStudents([]);
+    }, [selectedDepartmentId, selectedDate, selectedDivision, selectedYear, studentsToDisplay, classAttendanceRecords]);
 
 
     const handleStatusChange = (studentId: string, status: AttendanceStatus) => {
@@ -95,6 +227,11 @@ const TeacherSelection: React.FC<TeacherSelectionProps> = ({ teacher, students, 
             setTimeout(() => setSubmissionStatus(null), 5000);
             return;
         }
+        if (hasMoreStudents) {
+            setSubmissionStatus({ message: 'Load all roster pages before submitting attendance for this class.', type: 'error' });
+            setTimeout(() => setSubmissionStatus(null), 5000);
+            return;
+        }
         setSubmitModalOpen(true);
     };
 
@@ -112,14 +249,17 @@ const TeacherSelection: React.FC<TeacherSelectionProps> = ({ teacher, students, 
             const student = students.find(s => s.id === studentId);
             if (!student) return;
 
+            const existingRecord = classAttendanceRecords.find(r => r.studentId === studentId && r.date === selectedDate);
+            const stats = classAttendanceStats.get(studentId);
             const previousRecords = attendanceRecords.filter(r => r.studentId === studentId);
-            const prevTotal = previousRecords.length;
-            const prevPresent = previousRecords.filter(r => r.status === AttendanceStatus.Present).length;
+            const prevTotal = stats?.total ?? previousRecords.length;
+            const prevPresent = stats?.present ?? previousRecords.filter(r => r.status === AttendanceStatus.Present).length;
             const prevPercentage = prevTotal > 0 ? (prevPresent / prevTotal) * 100 : 100;
 
-            const currentRecords = updatedRecords.filter(r => r.studentId === studentId);
-            const currentTotal = currentRecords.length;
-            const currentPresent = currentRecords.filter(r => r.status === AttendanceStatus.Present).length;
+            const currentTotal = prevTotal + (existingRecord ? 0 : 1);
+            const currentPresent = prevPresent
+                - (existingRecord?.status === AttendanceStatus.Present ? 1 : 0)
+                + (status === AttendanceStatus.Present ? 1 : 0);
             const newPercentage = currentTotal > 0 ? (currentPresent / currentTotal) * 100 : 100;
             
             if (newPercentage < 75 && prevPercentage >= 75) {
@@ -230,6 +370,16 @@ const TeacherSelection: React.FC<TeacherSelectionProps> = ({ teacher, students, 
                         <button onClick={() => markAll(AttendanceStatus.Absent)} className="min-h-[38px] px-3 py-1.5 bg-rose-100/70 text-rose-800 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold transition-colors">All Absent</button>
                     </div>
                 </div>
+                {hasMoreStudents && (
+                    <button
+                        type="button"
+                        onClick={handleLoadMoreStudents}
+                        disabled={isLoadingRoster}
+                        className="mb-3 w-full min-h-[40px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                        {isLoadingRoster ? 'Loading roster…' : 'Load next 100 students'}
+                    </button>
+                )}
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="min-w-full divide-y divide-slate-200">
                         <thead className="bg-slate-900 text-white">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Student, StudentYear, Department } from '../../types';
+import { Student, StudentYear, Department, DashboardDataSummary } from '../../types';
 import { MOCK_DEPARTMENTS } from '../../constants';
 
 interface StudentPromotionModalProps {
@@ -8,6 +8,7 @@ interface StudentPromotionModalProps {
   onConfirmPromotion: () => void;
   students: Student[];
   departments?: Department[];
+  dataSummary?: DashboardDataSummary | null;
 }
 
 const StudentPromotionModal: React.FC<StudentPromotionModalProps> = ({
@@ -16,15 +17,19 @@ const StudentPromotionModal: React.FC<StudentPromotionModalProps> = ({
   onConfirmPromotion,
   students,
   departments = MOCK_DEPARTMENTS,
+  dataSummary,
 }) => {
   if (!isOpen) return null;
 
   // Calculate cohort transitions
   const activeStudents = students.filter(s => !s.isGraduated);
-  const fyStudents = activeStudents.filter(s => s.year === StudentYear.FY);
-  const syStudents = activeStudents.filter(s => s.year === StudentYear.SY);
-  const tyStudents = activeStudents.filter(s => s.year === StudentYear.TY);
-  const totalEligible = fyStudents.length + syStudents.length + tyStudents.length;
+  const countForYear = (year: StudentYear) => dataSummary
+    ? dataSummary.studentsByYear.find(item => item._id === year)?.total || 0
+    : activeStudents.filter(student => student.year === year).length;
+  const fyCount = countForYear(StudentYear.FY);
+  const syCount = countForYear(StudentYear.SY);
+  const tyCount = countForYear(StudentYear.TY);
+  const totalEligible = fyCount + syCount + tyCount;
 
   const currentYearNum = new Date().getFullYear();
   const fromAcademicYear = `${currentYearNum - 1}-${currentYearNum.toString().slice(-2)}`;
@@ -33,9 +38,14 @@ const StudentPromotionModal: React.FC<StudentPromotionModalProps> = ({
   // Department census breakdown
   const departmentBreakdown = departments.map(dept => {
     const deptStudents = activeStudents.filter(s => s.departmentId === dept.id);
-    const deptFy = deptStudents.filter(s => s.year === StudentYear.FY).length;
-    const deptSy = deptStudents.filter(s => s.year === StudentYear.SY).length;
-    const deptTy = deptStudents.filter(s => s.year === StudentYear.TY).length;
+    const countForDepartmentYear = (year: StudentYear) => dataSummary
+      ? dataSummary.studentsByDepartmentYear.find(
+          item => item._id.departmentId === dept.id && item._id.year === year,
+        )?.total || 0
+      : deptStudents.filter(student => student.year === year).length;
+    const deptFy = countForDepartmentYear(StudentYear.FY);
+    const deptSy = countForDepartmentYear(StudentYear.SY);
+    const deptTy = countForDepartmentYear(StudentYear.TY);
     return {
       department: dept,
       fy: deptFy,
@@ -108,7 +118,7 @@ const StudentPromotionModal: React.FC<StudentPromotionModalProps> = ({
                   <span className="text-xs text-slate-400 font-mono">Stage 1</span>
                 </div>
                 <h4 className="text-xs font-bold text-slate-800">First Year to Second Year</h4>
-                <p className="text-2xl font-black font-mono text-blue-700 mt-1">{fyStudents.length}</p>
+                <p className="text-2xl font-black font-mono text-blue-700 mt-1">{fyCount}</p>
                 <p className="text-[11px] text-slate-500 mt-0.5">Students advancing to 3rd & 4th semester</p>
               </div>
             </div>
@@ -123,7 +133,7 @@ const StudentPromotionModal: React.FC<StudentPromotionModalProps> = ({
                   <span className="text-xs text-slate-400 font-mono">Stage 2</span>
                 </div>
                 <h4 className="text-xs font-bold text-slate-800">Second Year to Third Year</h4>
-                <p className="text-2xl font-black font-mono text-indigo-700 mt-1">{syStudents.length}</p>
+                <p className="text-2xl font-black font-mono text-indigo-700 mt-1">{syCount}</p>
                 <p className="text-[11px] text-slate-500 mt-0.5">Students entering final year & capstone</p>
               </div>
             </div>
@@ -138,7 +148,7 @@ const StudentPromotionModal: React.FC<StudentPromotionModalProps> = ({
                   <span className="text-xs text-slate-400 font-mono">Stage 3</span>
                 </div>
                 <h4 className="text-xs font-bold text-slate-800">Third Year to Diploma Alumni</h4>
-                <p className="text-2xl font-black font-mono text-emerald-700 mt-1">{tyStudents.length}</p>
+                <p className="text-2xl font-black font-mono text-emerald-700 mt-1">{tyCount}</p>
                 <p className="text-[11px] text-slate-500 mt-0.5">Students graduating with diploma award</p>
               </div>
             </div>

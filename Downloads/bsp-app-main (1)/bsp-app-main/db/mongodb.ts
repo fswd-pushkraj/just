@@ -18,6 +18,8 @@ const StudentSchema = new mongoose.Schema({
   isGraduated: { type: Boolean, default: false },
   graduationYear: { type: String },
 }, { timestamps: true });
+StudentSchema.index({ departmentId: 1, year: 1, division: 1, id: 1 });
+StudentSchema.index({ departmentId: 1, isGraduated: 1, year: 1, id: 1 });
 
 const TeacherSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
@@ -28,6 +30,7 @@ const TeacherSchema = new mongoose.Schema({
   departments: [{ type: String }],
   assignedYears: [{ type: String }],
 }, { timestamps: true });
+TeacherSchema.index({ departments: 1, id: 1 });
 
 const AttendanceSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
@@ -36,6 +39,8 @@ const AttendanceSchema = new mongoose.Schema({
   status: { type: String, enum: ['Present', 'Absent'], required: true },
   markedByTeacherId: { type: String, required: true },
 }, { timestamps: true });
+AttendanceSchema.index({ studentId: 1, date: -1, id: 1 });
+AttendanceSchema.index({ date: -1, studentId: 1, status: 1 });
 
 const NotificationSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
@@ -44,6 +49,8 @@ const NotificationSchema = new mongoose.Schema({
   date: { type: String, required: true },
   read: { type: Boolean, default: false },
 }, { timestamps: true });
+NotificationSchema.index({ userId: 1, read: 1, date: -1, id: 1 });
+NotificationSchema.index({ userId: 1, read: 1, id: 1 });
 
 const TermWorkSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
@@ -56,6 +63,7 @@ const TermWorkSchema = new mongoose.Schema({
   verifiedByHodName: { type: String, default: '' },
   evaluationDate: { type: String, default: '' },
 }, { timestamps: true });
+TermWorkSchema.index({ studentId: 1, id: 1 });
 
 const ApplicationSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
@@ -75,6 +83,8 @@ const ApplicationSchema = new mongoose.Schema({
   reviewedDate: { type: String },
   remarks: { type: String },
 }, { timestamps: true });
+ApplicationSchema.index({ studentId: 1, appliedDate: -1, id: 1 });
+ApplicationSchema.index({ departmentId: 1, status: 1, appliedDate: -1, id: 1 });
 
 const DepartmentSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
@@ -336,5 +346,10 @@ export async function connectMongoDB(): Promise<boolean> {
     connectInFlight = null;
   });
   return connectInFlight;
+}
+
+export async function disconnectMongoDB(): Promise<void> {
+  await mongoose.disconnect();
+  isConnected = false;
 }
 

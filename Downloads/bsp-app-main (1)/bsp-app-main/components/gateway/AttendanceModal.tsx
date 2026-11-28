@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Student, AttendanceRecord, Department } from '../../types';
+import { fetchDataPage } from '../../utils/dataApi';
 
 interface AttendanceModalProps {
   student: Student;
@@ -16,15 +17,65 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
   onClose,
   onChangeStudent,
 }) => {
-  const records = attendanceRecords.filter(r => r.studentId === student.id);
-  const totalDays = records.length;
-  const presentDays = records.filter(r => r.status === 'Present').length;
+  const [remoteRecords, setRemoteRecords] = useState<AttendanceRecord[] | null>(null);
+  const [serverStats, setServerStats] = useState<{ total: number; present: number } | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setRemoteRecords(null);
+    setServerStats(null);
+    setNextCursor(null);
+    setHasMore(false);
+    setIsLoading(true);
+    Promise.all([
+      fetchDataPage<AttendanceRecord>('attendance', { studentId: student.id }),
+      fetchDataPage<{ studentId: string; total: number; present: number }>(
+        'attendanceStats',
+        { studentId: student.id },
+      ),
+    ]).then(([recordsPage, statsPage]) => {
+      if (!active) return;
+      if (recordsPage) {
+        setRemoteRecords(recordsPage.items);
+        setNextCursor(recordsPage.nextCursor);
+        setHasMore(recordsPage.hasMore);
+      }
+      const stats = statsPage?.items[0];
+      if (statsPage) setServerStats({ total: stats?.total || 0, present: stats?.present || 0 });
+      setIsLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [student.id]);
+
+  const records = remoteRecords || attendanceRecords.filter(r => r.studentId === student.id);
+  const totalDays = serverStats?.total ?? records.length;
+  const presentDays = serverStats?.present ?? records.filter(r => r.status === 'Present').length;
   const absentDays = totalDays - presentDays;
   const percentage = totalDays > 0 ? (presentDays / totalDays) * 100 : 0;
   const isDefaulter = percentage < 75 && totalDays > 0;
 
   // Sort records by date descending
   const sortedRecords = [...records].sort((a, b) => b.date.localeCompare(a.date));
+
+  const handleLoadMore = async () => {
+    if (!nextCursor || isLoading) return;
+    setIsLoading(true);
+    const page = await fetchDataPage<AttendanceRecord>('attendance', {
+      studentId: student.id,
+      cursor: nextCursor,
+    });
+    if (page) {
+      setRemoteRecords(previous => [...(previous || []), ...page.items]);
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    }
+    setIsLoading(false);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto">
@@ -195,6 +246,16 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
                   </tbody>
                 </table>
               </div>
+            )}
+            {hasMore && (
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                disabled={isLoading}
+                className="w-full min-h-[40px] border-t border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                {isLoading ? 'Loading attendance…' : 'Load more attendance history'}
+              </button>
             )}
           </div>
         </div>

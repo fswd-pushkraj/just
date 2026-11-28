@@ -57,6 +57,24 @@ export interface Department {
   teacherId: string;
 }
 
+export interface DashboardDataSummary {
+  counts: {
+    students: number;
+    teachers: number;
+    attendanceRecords: number;
+    notifications: number;
+    termWorkRecords: number;
+    applications: number;
+    departments: number;
+  };
+  studentsByDepartment: { _id: string; total: number; active: number; graduated: number }[];
+  studentsByYear: { _id: string; total: number }[];
+  studentsByDepartmentYear: { _id: { departmentId: string; year: string }; total: number }[];
+  teachersByDepartment: { _id: string; total: number }[];
+  teachersByYear: { _id: string; total: number }[];
+  attendanceByDepartment: { departmentId: string; total: number; present: number }[];
+}
+
 export interface AttendanceRecord {
   id: string;
   studentId: string;

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
   connectMongoDB,
+  disconnectMongoDB,
   isMongoConnected,
   getMongoStatus,
   getMaskedMongoTarget,
@@ -36,6 +37,7 @@ import {
   unblockClientByAdmin,
   getSecurityOverview,
   logSecurityEvent,
+  syncSecurityStateFromRedis,
   securityHeadersMiddleware,
   originGuardMiddleware,
   blocklistGateMiddleware,
@@ -165,12 +167,13 @@ app.use('/api', generalApiLimiter);
 
 // --- Load balancer health endpoint (app + Redis readiness) ---
 app.get('/health', async (_req, res) => {
-  const redisOk = isRedisConnected();
+  const redisConfigured = Boolean((process.env.REDIS_URL || '').trim());
+  const redisReady = !redisConfigured || isRedisConnected();
   const mongoOk = isMongoConnected();
-  const healthy = redisOk && mongoOk;
+  const healthy = redisReady && mongoOk && !isShuttingDown;
   return res.status(healthy ? 200 : 503).json({
     status: healthy ? 'ok' : 'degraded',
-    redis: redisOk ? 'ready' : 'not_ready',
+    redis: isRedisConnected() ? 'ready' : redisConfigured ? 'not_ready' : 'not_configured',
     mongodb: mongoOk ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString(),
   });
@@ -909,50 +912,390 @@ app.post('/api/db-retry', dbRetryRateLimiter, async (_req, res) => {
   }
 });
 
-// Fetch database records (Redacts teacher secret codes for unauthenticated callers)
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function boundedQueryString(value: unknown, maxLength = 100): string {
+  return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+}
+
+// Return bounded cursor pages; an absent resource returns compact server-side summaries.
 app.get('/api/data', async (req, res) => {
   try {
-    if (!isMongoConnected()) {
-      return res.json({ connected: false });
-    }
-    const session = getSessionFromRequest(req);
+    if (!isMongoConnected()) return res.json({ connected: false });
 
-    const [students, rawTeachers, attendanceRecords, notifications, termWorkRecords, applications, departments] =
-      await Promise.all([
-        StudentModel.find({}).lean(),
-        TeacherModel.find({}).lean(),
-        AttendanceModel.find({}).lean(),
-        NotificationModel.find({}).lean(),
-        TermWorkModel.find({}).lean(),
-        ApplicationModel.find({}).lean(),
-        DepartmentModel.find({}).lean(),
+    const resource = boundedQueryString(req.query.resource, 32) || 'summary';
+    const limitValue = req.query.limit === undefined ? 50 : Number(req.query.limit);
+    if (!Number.isInteger(limitValue) || limitValue < 1 || limitValue > 100) {
+      return res.status(400).json({ error: 'limit must be an integer between 1 and 100.' });
+    }
+
+    if (resource === 'summary') {
+      const [students, teachers, attendanceRecords, notifications, termWorkRecords, applications, departments,
+        studentsByDepartment, studentsByYear, studentsByDepartmentYear, attendanceByDepartment, teachersByDepartment, teachersByYear] = await Promise.all([
+        StudentModel.countDocuments(),
+        TeacherModel.countDocuments(),
+        AttendanceModel.countDocuments(),
+        NotificationModel.countDocuments(),
+        TermWorkModel.countDocuments(),
+        ApplicationModel.countDocuments(),
+        DepartmentModel.countDocuments(),
+        StudentModel.aggregate([
+          { $group: { _id: '$departmentId', total: { $sum: 1 }, active: { $sum: { $cond: ['$isGraduated', 0, 1] } }, graduated: { $sum: { $cond: ['$isGraduated', 1, 0] } } } },
+        ]),
+        StudentModel.aggregate([
+          { $match: { isGraduated: { $ne: true } } },
+          { $group: { _id: '$year', total: { $sum: 1 } } },
+        ]),
+        StudentModel.aggregate([
+          { $match: { isGraduated: { $ne: true } } },
+          { $group: { _id: { departmentId: '$departmentId', year: '$year' }, total: { $sum: 1 } } },
+        ]),
+        AttendanceModel.aggregate([
+          { $lookup: { from: StudentModel.collection.name, localField: 'studentId', foreignField: 'id', as: 'student' } },
+          { $unwind: '$student' },
+          { $group: {
+            _id: '$student.departmentId',
+            total: { $sum: 1 },
+            present: { $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] } },
+          } },
+        ]),
+        TeacherModel.aggregate([
+          { $unwind: '$departments' },
+          { $group: { _id: '$departments', total: { $sum: 1 } } },
+        ]),
+        TeacherModel.aggregate([
+          { $unwind: '$assignedYears' },
+          { $group: { _id: '$assignedYears', total: { $sum: 1 } } },
+        ]),
       ]);
 
-    const teachers = rawTeachers.map((t: any) => {
-      if (session?.role === 'admin' || (session?.role === 'teacher' && session.userId === t.id)) {
-        return t;
+      return res.json({
+        connected: true,
+        summary: {
+          counts: { students, teachers, attendanceRecords, notifications, termWorkRecords, applications, departments },
+          studentsByDepartment,
+          studentsByYear,
+          studentsByDepartmentYear,
+          teachersByDepartment,
+          teachersByYear,
+          attendanceByDepartment: attendanceByDepartment.map((item: any) => ({
+            departmentId: item._id,
+            total: item.total,
+            present: item.present,
+          })),
+        },
+      });
+    }
+
+    const cursor = boundedQueryString(req.query.cursor, 80);
+    if (req.query.cursor !== undefined && (!cursor || cleanId(cursor) !== cursor)) {
+      return res.status(400).json({ error: 'cursor is invalid.' });
+    }
+
+    const query: Record<string, any> = {};
+    if (cursor) query.id = { $gt: cursor };
+    let attendanceClassFilter: Record<string, string> | null = null;
+    const search = boundedQueryString(req.query.search);
+    const prefix = search ? new RegExp(`^${escapeRegex(search)}`, 'i') : null;
+
+    if (resource === 'attendanceOverview' || resource === 'lowAttendance') {
+      const timeRange = boundedQueryString(req.query.timeRange, 8);
+      if (!['7d', '30d', 'all', ''].includes(timeRange)) {
+        return res.status(400).json({ error: 'timeRange must be 7d, 30d, or all.' });
       }
-      return {
-        ...t,
-        teacherCode: '••••',
-      };
-    });
+      const cutoff = timeRange === '7d' || timeRange === '30d'
+        ? new Date(Date.now() - (timeRange === '7d' ? 7 : 30) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+        : '';
+      const attendanceFilter = cutoff ? { date: { $gte: cutoff } } : {};
+
+      if (resource === 'attendanceOverview') {
+        const [summary, grouped, todaysAbsences] = await Promise.all([
+          AttendanceModel.aggregate([
+            { $match: attendanceFilter },
+            { $group: {
+              _id: '$studentId',
+              total: { $sum: 1 },
+              present: { $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] } },
+            } },
+            { $group: {
+              _id: null,
+              totalRecords: { $sum: '$total' },
+              totalPresent: { $sum: '$present' },
+              lowCount: { $sum: { $cond: [{ $lt: [{ $divide: ['$present', '$total'] }, 0.75] }, 1, 0] } },
+              criticalCount: { $sum: { $cond: [{ $lt: [{ $divide: ['$present', '$total'] }, 0.5] }, 1, 0] } },
+            } },
+          ]),
+          AttendanceModel.aggregate([
+            { $match: attendanceFilter },
+            { $lookup: { from: StudentModel.collection.name, localField: 'studentId', foreignField: 'id', as: 'student' } },
+            { $unwind: '$student' },
+            { $group: {
+              _id: { departmentId: '$student.departmentId', year: '$student.year' },
+              total: { $sum: 1 },
+              present: { $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] } },
+            } },
+          ]),
+          AttendanceModel.countDocuments({ date: new Date().toISOString().slice(0, 10), status: 'Absent' }),
+        ]);
+        const totals = summary[0] || { totalRecords: 0, totalPresent: 0, lowCount: 0, criticalCount: 0 };
+        const byDepartment = new Map<string, { total: number; present: number }>();
+        const byYear = new Map<string, { total: number; present: number }>();
+        grouped.forEach((item: any) => {
+          const department = byDepartment.get(item._id.departmentId) || { total: 0, present: 0 };
+          department.total += item.total;
+          department.present += item.present;
+          byDepartment.set(item._id.departmentId, department);
+          const year = byYear.get(item._id.year) || { total: 0, present: 0 };
+          year.total += item.total;
+          year.present += item.present;
+          byYear.set(item._id.year, year);
+        });
+        return res.json({
+          connected: true,
+          summary: {
+            overallPercentage: totals.totalRecords > 0
+              ? (totals.totalPresent / totals.totalRecords) * 100
+              : 0,
+            todaysAbsences,
+            lowCount: totals.lowCount,
+            criticalCount: totals.criticalCount,
+          },
+          byDepartment: Array.from(byDepartment, ([name, values]) => ({
+            name,
+            attendance: values.total > 0 ? (values.present / values.total) * 100 : 0,
+          })),
+          byYear: Array.from(byYear, ([name, values]) => ({
+            name,
+            attendance: values.total > 0 ? (values.present / values.total) * 100 : 0,
+          })),
+        });
+      }
+
+      const studentFilter: Record<string, any> = {};
+      for (const field of ['departmentId', 'year', 'division'] as const) {
+        const value = boundedQueryString(req.query[field], 80);
+        if (value) studentFilter[`student.${field}`] = value;
+      }
+      if (prefix) studentFilter.$or = [
+        { 'student.name': prefix },
+        { 'student.rollNumber': prefix },
+      ];
+      const attendanceRange = boundedQueryString(req.query.range, 8);
+      if (!['', '<50', '50-75'].includes(attendanceRange)) {
+        return res.status(400).json({ error: 'range must be <50 or 50-75.' });
+      }
+      const percentageMatch = attendanceRange === '<50'
+        ? { $lt: 50 }
+        : attendanceRange === '50-75'
+          ? { $gte: 50, $lt: 75 }
+          : { $lt: 75 };
+      const attendanceStatsPipeline: any[] = [
+        { $match: attendanceFilter },
+        { $group: {
+          _id: '$studentId',
+          total: { $sum: 1 },
+          present: { $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] } },
+        } },
+        { $addFields: { attendancePercentage: { $multiply: [{ $divide: ['$present', '$total'] }, 100] } } },
+        { $match: { attendancePercentage: percentageMatch } },
+        { $lookup: { from: StudentModel.collection.name, localField: '_id', foreignField: 'id', as: 'student' } },
+        { $unwind: '$student' },
+        ...(Object.keys(studentFilter).length ? [{ $match: studentFilter }] : []),
+        ...(cursor ? [{ $match: { 'student.id': { $gt: cursor } } }] : []),
+        { $project: {
+          _id: 0,
+          id: '$student.id',
+          name: '$student.name',
+          mobile: '$student.mobile',
+          role: '$student.role',
+          rollNumber: '$student.rollNumber',
+          departmentId: '$student.departmentId',
+          year: '$student.year',
+          division: '$student.division',
+          isGraduated: '$student.isGraduated',
+          graduationYear: '$student.graduationYear',
+          attendancePercentage: 1,
+          totalRecords: '$total',
+          presentRecords: '$present',
+        } },
+        { $sort: { id: 1 } },
+        { $limit: limitValue + 1 },
+      ];
+      const records = await AttendanceModel.aggregate(attendanceStatsPipeline);
+      const hasMore = records.length > limitValue;
+      const items = records.slice(0, limitValue);
+      return res.json({
+        connected: true,
+        resource,
+        items,
+        pageSize: limitValue,
+        hasMore,
+        nextCursor: hasMore ? items[items.length - 1].id : null,
+      });
+    }
+
+    if (resource === 'attendanceStats') {
+      const studentFilter: Record<string, string> = {};
+      for (const field of ['studentId', 'departmentId', 'year', 'division'] as const) {
+        const value = boundedQueryString(req.query[field], 80);
+        if (value) studentFilter[field === 'studentId' ? 'id' : field] = value;
+      }
+      if (Object.keys(studentFilter).length === 0) {
+        return res.status(400).json({ error: 'attendanceStats requires a student or class filter.' });
+      }
+      const fromDate = boundedQueryString(req.query.fromDate, 10);
+      const toDate = boundedQueryString(req.query.toDate, 10);
+      const attendanceDateFilter = fromDate || toDate
+        ? { 'attendance.date': { ...(fromDate ? { $gte: fromDate } : {}), ...(toDate ? { $lte: toDate } : {}) } }
+        : {};
+      const stats = await StudentModel.aggregate([
+        { $match: studentFilter },
+        { $lookup: { from: AttendanceModel.collection.name, localField: 'id', foreignField: 'studentId', as: 'attendance' } },
+        { $unwind: '$attendance' },
+        ...(Object.keys(attendanceDateFilter).length > 0 ? [{ $match: attendanceDateFilter }] : []),
+        { $group: {
+          _id: '$id',
+          total: { $sum: 1 },
+          present: { $sum: { $cond: [{ $eq: ['$attendance.status', 'Present'] }, 1, 0] } },
+        } },
+        ...(cursor ? [{ $match: { _id: { $gt: cursor } } }] : []),
+        { $sort: { _id: 1 } },
+        { $limit: limitValue + 1 },
+      ]);
+      const hasMore = stats.length > limitValue;
+      const page = stats.slice(0, limitValue).map((stat: any) => ({
+        studentId: stat._id,
+        total: stat.total,
+        present: stat.present,
+        percentage: stat.total > 0 ? (stat.present / stat.total) * 100 : 0,
+      }));
+      return res.json({
+        connected: true,
+        resource,
+        items: page,
+        pageSize: limitValue,
+        hasMore,
+        nextCursor: hasMore ? page[page.length - 1].studentId : null,
+      });
+    }
+
+    let model: any;
+    switch (resource) {
+      case 'students':
+        model = StudentModel;
+        for (const field of ['departmentId', 'year', 'division'] as const) {
+          const value = boundedQueryString(req.query[field], 80);
+          if (value) query[field] = value;
+        }
+        if (req.query.isGraduated === 'true') query.isGraduated = true;
+        if (req.query.isGraduated === 'false') query.isGraduated = { $ne: true };
+        if (prefix) query.$or = [{ name: prefix }, { rollNumber: prefix }, { mobile: prefix }];
+        break;
+      case 'teachers':
+        model = TeacherModel;
+        if (req.query.departmentId) {
+          query.departments = boundedQueryString(req.query.departmentId, 80);
+        }
+        if (search) query.$or = [{ name: prefix }, { mobile: prefix }];
+        break;
+      case 'attendance':
+        model = AttendanceModel;
+        for (const field of ['studentId', 'date', 'status'] as const) {
+          const value = boundedQueryString(req.query[field], 80);
+          if (value) query[field] = value;
+        }
+        const classFilter: Record<string, string> = {};
+        for (const field of ['departmentId', 'year', 'division'] as const) {
+          const value = boundedQueryString(req.query[field], 80);
+          if (value) classFilter[field] = value;
+        }
+        if (Object.keys(classFilter).length > 0) {
+          attendanceClassFilter = classFilter;
+        }
+        const fromDate = boundedQueryString(req.query.fromDate, 10);
+        const toDate = boundedQueryString(req.query.toDate, 10);
+        if (fromDate || toDate) query.date = { ...(fromDate ? { $gte: fromDate } : {}), ...(toDate ? { $lte: toDate } : {}) };
+        else if (req.query.date) query.date = boundedQueryString(req.query.date, 10);
+        break;
+      case 'notifications':
+        model = NotificationModel;
+        for (const field of ['userId', 'read'] as const) {
+          const value = boundedQueryString(req.query[field], 80);
+          if (value) query[field] = field === 'read' ? value === 'true' : value;
+        }
+        break;
+      case 'termWork':
+        model = TermWorkModel;
+        if (req.query.studentId) query.studentId = boundedQueryString(req.query.studentId, 80);
+        break;
+      case 'applications':
+        model = ApplicationModel;
+        for (const field of ['studentId', 'departmentId', 'status'] as const) {
+          const value = boundedQueryString(req.query[field], 80);
+          if (value) query[field] = value;
+        }
+        break;
+      case 'departments':
+        model = DepartmentModel;
+        break;
+      default:
+        return res.status(400).json({ error: 'resource is not supported.' });
+    }
+
+    if (resource === 'attendance' && attendanceClassFilter) {
+      const attendanceQuery = { ...query };
+      delete attendanceQuery.id;
+      const fetched = await AttendanceModel.aggregate([
+        { $match: attendanceQuery },
+        { $lookup: { from: StudentModel.collection.name, localField: 'studentId', foreignField: 'id', as: 'student' } },
+        { $unwind: '$student' },
+        { $match: Object.fromEntries(
+          Object.entries(attendanceClassFilter).map(([field, value]) => [`student.${field}`, value]),
+        ) },
+        ...(cursor ? [{ $match: { id: { $gt: cursor } } }] : []),
+        { $sort: { id: 1 } },
+        { $limit: limitValue + 1 },
+        { $project: { _id: 0, id: 1, studentId: 1, date: 1, status: 1, markedByTeacherId: 1 } },
+      ]);
+      const hasMore = fetched.length > limitValue;
+      const items = fetched.slice(0, limitValue);
+      return res.json({
+        connected: true,
+        resource,
+        items,
+        pageSize: limitValue,
+        hasMore,
+        nextCursor: hasMore ? items[items.length - 1].id : null,
+      });
+    }
+
+    const fetched = await model.find(query).sort({ id: 1 }).limit(limitValue + 1).lean();
+    const hasMore = fetched.length > limitValue;
+    const items = fetched.slice(0, limitValue);
+    const session = getSessionFromRequest(req);
+    const safeItems = resource === 'teachers'
+      ? items.map((teacher: any) => (
+          session?.role === 'admin' || (session?.role === 'teacher' && session.userId === teacher.id)
+            ? teacher
+            : { ...teacher, teacherCode: '••••' }
+        ))
+      : items;
 
     return res.json({
       connected: true,
-      students,
-      teachers,
-      attendanceRecords,
-      notifications,
-      termWorkRecords,
-      applications,
-      departments,
+      resource,
+      items: safeItems,
+      pageSize: limitValue,
+      hasMore,
+      nextCursor: hasMore ? items[items.length - 1].id : null,
     });
   } catch (error: any) {
     const errMsg = error?.message || String(error);
-    console.warn('Notice fetching data from MongoDB:', errMsg);
+    console.warn('Notice fetching paginated data from MongoDB:', errMsg);
     setMongoDisconnected(errMsg);
-    return res.json({ connected: false, error: errMsg });
+    return res.status(500).json({ connected: false, error: errMsg });
   }
 });
 
@@ -965,10 +1308,21 @@ function dbMeta(connected: boolean) {
       };
 }
 
+function parseDeletedIds(value: unknown): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 500) return null;
+
+  const ids = value.map(id => typeof id === 'string' ? cleanId(id) : '');
+  if (ids.some((id, index) => !id || id !== value[index])) return null;
+  return [...new Set(ids)];
+}
+
 // Save or sync attendance records (Staff/Admin Protected + Strict DTO Allowlist)
 app.post('/api/attendance', requireStaff, async (req, res) => {
   try {
-    const { records, record } = req.body || {};
+      const { records, record, deletedIds: rawDeletedIds } = req.body || {};
+      const deletedIds = parseDeletedIds(rawDeletedIds);
+      if (!deletedIds) return res.status(400).json({ error: 'deletedIds must contain valid record IDs.' });
     const connected = isMongoConnected();
 
     if (record && typeof record === 'object') {
@@ -987,6 +1341,7 @@ app.post('/api/attendance', requireStaff, async (req, res) => {
     }
 
     if (Array.isArray(records)) {
+      if (records.length > 500) return res.status(413).json({ error: 'At most 500 attendance records may be changed per request.' });
       if (await rejectIfDisallowedFields(req, res, records, ATTENDANCE_ALLOWED_KEYS, 'attendance record')) return;
       const cleaned: any[] = [];
       for (const r of records) {
@@ -1005,7 +1360,10 @@ app.post('/api/attendance', requireStaff, async (req, res) => {
         }));
         await AttendanceModel.bulkWrite(ops);
       }
-      return res.json({ success: true, count: cleaned.length, ...dbMeta(connected) });
+      if (connected && deletedIds.length > 0) {
+        await AttendanceModel.deleteMany({ id: { $in: deletedIds } });
+      }
+      return res.json({ success: true, count: cleaned.length, deletedCount: deletedIds.length, ...dbMeta(connected) });
     }
 
     return res.status(400).json({ error: 'records must be an array or record object' });
@@ -1015,10 +1373,54 @@ app.post('/api/attendance', requireStaff, async (req, res) => {
   }
 });
 
+app.post('/api/students/promote', requireAdmin, async (_req, res) => {
+  try {
+    if (!isMongoConnected()) {
+      return res.status(503).json({ error: 'Student promotion requires an active MongoDB connection.' });
+    }
+
+    const currentYearNum = new Date().getFullYear();
+    const graduationYear = `${currentYearNum - 1}-${currentYearNum.toString().slice(-2)}`;
+    const [fy, sy, ty] = await Promise.all([
+      StudentModel.countDocuments({ isGraduated: { $ne: true }, year: 'FY' }),
+      StudentModel.countDocuments({ isGraduated: { $ne: true }, year: 'SY' }),
+      StudentModel.countDocuments({ isGraduated: { $ne: true }, year: 'TY' }),
+    ]);
+
+    await StudentModel.bulkWrite([
+      {
+        updateMany: {
+          filter: { isGraduated: { $ne: true }, year: 'TY' },
+          update: { $set: { isGraduated: true, graduationYear } },
+        },
+      },
+      {
+        updateMany: {
+          filter: { isGraduated: { $ne: true }, year: 'SY' },
+          update: { $set: { year: 'TY' } },
+        },
+      },
+      {
+        updateMany: {
+          filter: { isGraduated: { $ne: true }, year: 'FY' },
+          update: { $set: { year: 'SY' } },
+        },
+      },
+    ]);
+
+    return res.json({ success: true, promoted: { fy, sy, ty } });
+  } catch (error: any) {
+    console.error('Error promoting student cohorts:', error);
+    return res.status(500).json({ error: error.message || 'Failed to promote student cohorts.' });
+  }
+});
+
 // Update or bulk update students (Admin Protected + Strict DTO Allowlist)
 app.post('/api/students', requireAdmin, async (req, res) => {
   try {
-    const { students, student } = req.body || {};
+    const { students, student, deletedIds: rawDeletedIds } = req.body || {};
+    const deletedIds = parseDeletedIds(rawDeletedIds);
+    if (!deletedIds) return res.status(400).json({ error: 'deletedIds must contain valid student IDs.' });
     const connected = isMongoConnected();
 
     if (student && typeof student === 'object') {
@@ -1047,6 +1449,7 @@ app.post('/api/students', requireAdmin, async (req, res) => {
     }
 
     if (Array.isArray(students)) {
+      if (students.length > 500) return res.status(413).json({ error: 'At most 500 students may be changed per request.' });
       if (await rejectIfDisallowedFields(req, res, students, STUDENT_ALLOWED_KEYS, 'student')) return;
       const cleaned: any[] = [];
       for (const st of students) {
@@ -1067,11 +1470,11 @@ app.post('/api/students', requireAdmin, async (req, res) => {
           },
         }));
         await StudentModel.bulkWrite(ops);
-
-        const activeIds = cleaned.map((st: any) => st.id);
-        await StudentModel.deleteMany({ id: { $nin: activeIds } });
       }
-      return res.json({ success: true, count: cleaned.length, ...dbMeta(connected) });
+      if (connected && deletedIds.length > 0) {
+        await StudentModel.deleteMany({ id: { $in: deletedIds } });
+      }
+      return res.json({ success: true, count: cleaned.length, deletedCount: deletedIds.length, ...dbMeta(connected) });
     }
 
     return res.status(400).json({ error: 'students must be an array or student object' });
@@ -1084,7 +1487,9 @@ app.post('/api/students', requireAdmin, async (req, res) => {
 // Update or save notifications (Staff/Admin Protected + Strict DTO Allowlist)
 app.post('/api/notifications', requireStaff, async (req, res) => {
   try {
-    const { notifications, notification } = req.body || {};
+    const { notifications, notification, deletedIds: rawDeletedIds } = req.body || {};
+    const deletedIds = parseDeletedIds(rawDeletedIds);
+    if (!deletedIds) return res.status(400).json({ error: 'deletedIds must contain valid notification IDs.' });
     const connected = isMongoConnected();
 
     if (notification && typeof notification === 'object') {
@@ -1103,6 +1508,7 @@ app.post('/api/notifications', requireStaff, async (req, res) => {
     }
 
     if (Array.isArray(notifications)) {
+      if (notifications.length > 500) return res.status(413).json({ error: 'At most 500 notifications may be changed per request.' });
       if (await rejectIfDisallowedFields(req, res, notifications, NOTIFICATION_ALLOWED_KEYS, 'notification')) return;
       const cleaned: any[] = [];
       for (const n of notifications) {
@@ -1121,7 +1527,10 @@ app.post('/api/notifications', requireStaff, async (req, res) => {
         }));
         await NotificationModel.bulkWrite(ops);
       }
-      return res.json({ success: true, count: cleaned.length, ...dbMeta(connected) });
+      if (connected && deletedIds.length > 0) {
+        await NotificationModel.deleteMany({ id: { $in: deletedIds } });
+      }
+      return res.json({ success: true, count: cleaned.length, deletedCount: deletedIds.length, ...dbMeta(connected) });
     }
 
     return res.status(400).json({ error: 'notifications must be an array or notification object' });
@@ -1134,7 +1543,9 @@ app.post('/api/notifications', requireStaff, async (req, res) => {
 // Update or bulk update teachers (Admin Protected + Strict DTO Allowlist)
 app.post('/api/teachers', requireAdmin, async (req, res) => {
   try {
-    const { teachers, teacher } = req.body || {};
+    const { teachers, teacher, deletedIds: rawDeletedIds } = req.body || {};
+    const deletedIds = parseDeletedIds(rawDeletedIds);
+    if (!deletedIds) return res.status(400).json({ error: 'deletedIds must contain valid teacher IDs.' });
     const connected = isMongoConnected();
 
     if (teacher && typeof teacher === 'object') {
@@ -1156,6 +1567,7 @@ app.post('/api/teachers', requireAdmin, async (req, res) => {
     }
 
     if (Array.isArray(teachers)) {
+      if (teachers.length > 500) return res.status(413).json({ error: 'At most 500 teachers may be changed per request.' });
       if (await rejectIfDisallowedFields(req, res, teachers, TEACHER_ALLOWED_KEYS, 'teacher')) return;
       const cleaned: any[] = [];
       for (const t of teachers) {
@@ -1176,11 +1588,11 @@ app.post('/api/teachers', requireAdmin, async (req, res) => {
           },
         }));
         await TeacherModel.bulkWrite(ops);
-
-        const activeIds = cleaned.map((t: any) => t.id);
-        await TeacherModel.deleteMany({ id: { $nin: activeIds } });
       }
-      return res.json({ success: true, count: cleaned.length, ...dbMeta(connected) });
+      if (connected && deletedIds.length > 0) {
+        await TeacherModel.deleteMany({ id: { $in: deletedIds } });
+      }
+      return res.json({ success: true, count: cleaned.length, deletedCount: deletedIds.length, ...dbMeta(connected) });
     }
 
     return res.status(400).json({ error: 'teachers must be an array or a teacher object' });
@@ -1341,6 +1753,7 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
 
 // Vite middleware in dev or static files in prod
 let serverInstance: ReturnType<typeof app.listen> | null = null;
+let isShuttingDown = false;
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
@@ -1359,46 +1772,68 @@ async function startServer() {
 
   // Connect shared state stores before accepting traffic
   await connectRedis();
-  connectMongoDB().catch(() => {});
+  if (isRedisConnected()) await syncSecurityStateFromRedis();
+  void connectMongoDB().catch((error: any) => {
+    console.error('MongoDB startup connection failed:', error?.message || String(error));
+  });
 
   serverInstance = app.listen(PORT, () => {
     console.log(`Server listening on port ${PORT}`);
   });
 }
 
-startServer();
+void startServer().catch((error: any) => {
+  console.error('Server startup failed:', error?.message || String(error));
+  process.exitCode = 1;
+});
 
 // ------------------------------------------------------------
 // Graceful shutdown on SIGTERM / SIGINT (load balancer friendly)
 // ------------------------------------------------------------
-async function gracefulShutdown(signal: string): Promise<void> {
+let shutdownPromise: Promise<void> | null = null;
+
+async function gracefulShutdown(signal: string, exitCode = 0): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+  isShuttingDown = true;
   console.log(`\nReceived ${signal}. Starting graceful shutdown...`);
-  if (serverInstance) {
-    try {
-      await new Promise<void>((resolve) => {
-        serverInstance!.close(() => resolve());
-      });
-    } catch (err: any) {
-      console.error('Error closing HTTP server:', err?.message || String(err));
+  shutdownPromise = (async () => {
+    let finalExitCode = exitCode;
+    if (serverInstance) {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          serverInstance!.close(error => error ? reject(error) : resolve());
+        });
+      } catch (error: any) {
+        console.error('Error closing HTTP server:', error?.message || String(error));
+        finalExitCode = 1;
+      }
+      serverInstance = null;
     }
-    serverInstance = null;
-  }
-  await disconnectRedis();
-  try {
-    await import('mongoose').then((m) => m.default.disconnect());
-  } catch (err: any) {
-    console.error('Error disconnecting MongoDB:', err?.message || String(err));
-  }
-  console.log('Graceful shutdown complete.');
-  process.exit(0);
+    try {
+      await disconnectRedis();
+    } catch (error: any) {
+      console.error('Error disconnecting Redis:', error?.message || String(error));
+      finalExitCode = 1;
+    }
+    try {
+      await disconnectMongoDB();
+    } catch (error: any) {
+      console.error('Error disconnecting MongoDB:', error?.message || String(error));
+      finalExitCode = 1;
+    }
+    console.log('Graceful shutdown complete.');
+    process.exitCode = finalExitCode;
+  })();
+  return shutdownPromise;
 }
 
 process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 process.on('uncaughtException', (err: any) => {
   console.error('Uncaught exception:', err?.message || String(err));
-  void gracefulShutdown('uncaughtException');
+  void gracefulShutdown('uncaughtException', 1);
 });
 process.on('unhandledRejection', (err: any) => {
   console.error('Unhandled rejection:', err?.message || String(err));
+  void gracefulShutdown('unhandledRejection', 1);
 });

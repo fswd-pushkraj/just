@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Student, Department, StudentYear, StudentDivision } from '../../types';
+import { fetchDataPage } from '../../utils/dataApi';
 
 interface StudentSelectorModalProps {
   title: string;
@@ -25,9 +26,13 @@ const StudentSelectorModal: React.FC<StudentSelectorModalProps> = ({
   const [selectedDivision, setSelectedDivision] = useState<StudentDivision>(initialStudent?.division || StudentDivision.B);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudent?.id || '');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [remoteStudents, setRemoteStudents] = useState<Student[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const querySequence = useRef(0);
 
-  // Filter students based on cascade selection
-  const filteredStudents = students.filter(s => {
+  const filteredStudents = (remoteStudents || students).filter(s => {
     const matchesDept = s.departmentId === selectedDeptId;
     const matchesYear = s.year === selectedYear;
     const matchesDiv = s.division === selectedDivision;
@@ -37,7 +42,52 @@ const StudentSelectorModal: React.FC<StudentSelectorModalProps> = ({
     return matchesDept && matchesYear && matchesDiv && matchesSearch;
   });
 
-  const selectedStudent = students.find(s => s.id === selectedStudentId) || (filteredStudents.length > 0 ? filteredStudents[0] : null);
+  useEffect(() => {
+    const sequence = ++querySequence.current;
+    const timeout = window.setTimeout(async () => {
+      setIsLoading(true);
+      const page = await fetchDataPage<Student>('students', {
+        departmentId: selectedDeptId,
+        year: selectedYear,
+        division: selectedDivision,
+        search: searchQuery.trim() || undefined,
+      });
+      if (sequence !== querySequence.current) return;
+      if (page) {
+        setRemoteStudents(page.items);
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+      } else {
+        setRemoteStudents(null);
+        setNextCursor(null);
+        setHasMore(false);
+      }
+      setIsLoading(false);
+    }, 200);
+    return () => window.clearTimeout(timeout);
+  }, [selectedDeptId, selectedYear, selectedDivision, searchQuery]);
+
+  const handleLoadMore = async () => {
+    if (!nextCursor || isLoading) return;
+    setIsLoading(true);
+    const page = await fetchDataPage<Student>('students', {
+      departmentId: selectedDeptId,
+      year: selectedYear,
+      division: selectedDivision,
+      search: searchQuery.trim() || undefined,
+      cursor: nextCursor,
+    });
+    if (page) {
+      setRemoteStudents(previous => [...(previous || []), ...page.items]);
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    }
+    setIsLoading(false);
+  };
+
+  const selectedStudent =
+    (remoteStudents || students).find(s => s.id === selectedStudentId)
+    || (filteredStudents.length > 0 ? filteredStudents[0] : null);
 
   const handleConfirm = () => {
     if (selectedStudent) {
@@ -149,7 +199,7 @@ const StudentSelectorModal: React.FC<StudentSelectorModalProps> = ({
           <div>
             <div className="flex justify-between items-center mb-1.5">
               <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
-                Select Student ({filteredStudents.length} Found)
+                Select Student ({filteredStudents.length}{hasMore ? '+' : ''} Found)
               </label>
               <span className="text-[11px] text-slate-500 font-medium">Official Class Roster</span>
             </div>
@@ -164,7 +214,7 @@ const StudentSelectorModal: React.FC<StudentSelectorModalProps> = ({
 
             {filteredStudents.length === 0 ? (
               <div className="text-center py-6 bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
-                No students found matching this Department, Year, and Division combination.
+                {isLoading ? 'Loading students…' : 'No students found matching this Department, Year, and Division combination.'}
               </div>
             ) : (
               <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white shadow-2xs">
@@ -193,6 +243,16 @@ const StudentSelectorModal: React.FC<StudentSelectorModalProps> = ({
                   );
                 })}
               </div>
+            )}
+            {hasMore && (
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                disabled={isLoading}
+                className="w-full min-h-[40px] mt-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {isLoading ? 'Loading…' : 'Load more students'}
+              </button>
             )}
           </div>
 
