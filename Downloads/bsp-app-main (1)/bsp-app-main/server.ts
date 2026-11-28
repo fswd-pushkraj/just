@@ -1181,6 +1181,93 @@ app.get('/api/data', async (req, res) => {
       });
     }
 
+    if (resource === 'teacherReport') {
+      const session = getSessionFromRequest(req);
+      if (!session) return res.status(401).json({ error: 'Staff authentication is required.' });
+      if (session.role !== 'admin' && session.role !== 'teacher') {
+        return res.status(403).json({ error: 'Staff access is required for attendance reports.' });
+      }
+
+      const departmentId = boundedQueryString(req.query.departmentId, 80);
+      const year = boundedQueryString(req.query.year, 40);
+      const division = boundedQueryString(req.query.division, 40);
+      const date = boundedQueryString(req.query.date, 10);
+      if (!departmentId || !year || !division || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return res.status(400).json({ error: 'teacherReport requires departmentId, year, division, and a valid date.' });
+      }
+      if (session.role === 'teacher' && !session.departments?.includes(departmentId)) {
+        return res.status(403).json({ error: 'You are not assigned to this department.' });
+      }
+
+      const studentMatch: Record<string, any> = { departmentId, year, division };
+      if (cursor) studentMatch.id = { $gt: cursor };
+      const reportRows = await StudentModel.aggregate([
+        { $match: studentMatch },
+        { $sort: { id: 1 } },
+        { $limit: limitValue + 1 },
+        {
+          $lookup: {
+            from: AttendanceModel.collection.name,
+            let: { studentId: '$id' },
+            pipeline: [
+              { $match: { $expr: { $eq: ['$studentId', '$$studentId'] } } },
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: 1 },
+                  present: { $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] } },
+                  dailyStatus: { $max: { $cond: [{ $eq: ['$date', date] }, '$status', null] } },
+                  markedByTeacherId: { $max: { $cond: [{ $eq: ['$date', date] }, '$markedByTeacherId', null] } },
+                },
+              },
+            ],
+            as: 'attendanceSummary',
+          },
+        },
+        { $unwind: { path: '$attendanceSummary', preserveNullAndEmptyArrays: true } },
+        {
+          $lookup: {
+            from: TeacherModel.collection.name,
+            localField: 'attendanceSummary.markedByTeacherId',
+            foreignField: 'id',
+            as: 'markedTeacher',
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            id: 1,
+            name: 1,
+            mobile: 1,
+            rollNumber: 1,
+            departmentId: 1,
+            year: 1,
+            division: 1,
+            status: { $ifNull: ['$attendanceSummary.dailyStatus', 'Not Marked'] },
+            attendancePercentage: {
+              $cond: [
+                { $gt: [{ $ifNull: ['$attendanceSummary.total', 0] }, 0] },
+                { $multiply: [{ $divide: ['$attendanceSummary.present', '$attendanceSummary.total'] }, 100] },
+                0,
+              ],
+            },
+            hasRecords: { $gt: [{ $ifNull: ['$attendanceSummary.total', 0] }, 0] },
+            markedBy: { $ifNull: [{ $arrayElemAt: ['$markedTeacher.name', 0] }, 'N/A'] },
+          },
+        },
+      ]);
+      const hasMore = reportRows.length > limitValue;
+      const items = reportRows.slice(0, limitValue);
+      return res.json({
+        connected: true,
+        resource,
+        items,
+        pageSize: limitValue,
+        hasMore,
+        nextCursor: hasMore ? items[items.length - 1].id : null,
+      });
+    }
+
     let model: any;
     switch (resource) {
       case 'students':

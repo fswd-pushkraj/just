@@ -1,24 +1,38 @@
-import React, { useState, useMemo } from 'react';
-import { Teacher, Student, AttendanceRecord, Department, StudentDivision, StudentYear } from '../types';
+import React, { useState, useMemo, useRef } from 'react';
+import { Department, StudentDivision, StudentYear, DashboardDataSummary } from '../types';
 import Card from './common/Card';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { DownloadIcon } from './common/Icons';
 import DownloadReportModal from './common/DownloadReportModal';
+import { fetchDataPage } from '../utils/dataApi';
 
 interface TeacherDashboardProps {
-  teacher: Teacher;
-  students: Student[];
-  teachers: Teacher[];
-  attendanceRecords: AttendanceRecord[];
   activeView: string;
   teacherDepartments: Department[];
+  dataSummary?: DashboardDataSummary | null;
 }
 
-const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, teachers, attendanceRecords, activeView, teacherDepartments }) => {
+type TeacherAttendanceRow = {
+  id: string;
+  name: string;
+  mobile: string;
+  rollNumber: string;
+  status: 'Present' | 'Absent' | 'Not Marked';
+  attendancePercentage: number;
+  hasRecords: boolean;
+  markedBy: string;
+};
+
+const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ activeView, teacherDepartments, dataSummary }) => {
   const [reportDepartmentId, setReportDepartmentId] = useState<string>('');
   const [reportYear, setReportYear] = useState<string>('');
   const [reportDate, setReportDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [isDownloadModalOpen, setDownloadModalOpen] = useState(false);
+  const [reportRows, setReportRows] = useState<TeacherAttendanceRow[]>([]);
+  const [reportCursor, setReportCursor] = useState<string | null>(null);
+  const [reportHasMore, setReportHasMore] = useState(false);
+  const [isLoadingReport, setIsLoadingReport] = useState(false);
+  const reportQueryId = useRef(0);
   
   const divisionsInClass = useMemo(() => {
     if (!reportDepartmentId || !reportYear) return [];
@@ -31,48 +45,58 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, 
     setReportDivision('');
   }, [reportDepartmentId, reportYear]);
 
-
-  const departmentIds = teacherDepartments.map(c => c.id);
-  const teacherStudents = students.filter(s => departmentIds.includes(s.departmentId));
-
-  const overallAttendanceByDept = teacherDepartments.map(c => {
-    const classStudents = students.filter(s => s.departmentId === c.id);
-    const studentIds = classStudents.map(s => s.id);
-    const relevantRecords = attendanceRecords.filter(r => studentIds.includes(r.studentId));
-    const presentCount = relevantRecords.filter(r => r.status === 'Present').length;
-    const total = relevantRecords.length;
-    return {
-        name: c.name,
-        attendance: total > 0 ? parseFloat(((presentCount / total) * 100).toFixed(2)) : 0,
-    }
+  const reportParameters = () => ({
+    departmentId: reportDepartmentId,
+    year: reportYear,
+    division: reportDivision,
+    date: reportDate,
   });
 
-  const reportData = useMemo(() => {
-    if (!reportDepartmentId || !reportDivision || !reportYear) return [];
-    const studentsForReport = students.filter(s => 
-        s.departmentId === reportDepartmentId && 
-        s.division === reportDivision &&
-        s.year === reportYear
-    );
-    return studentsForReport.map(student => {
-        const record = attendanceRecords.find(r => r.studentId === student.id && r.date === reportDate);
-        
-        const allStudentRecords = attendanceRecords.filter(r => r.studentId === student.id);
-        const totalRecords = allStudentRecords.length;
-        const presentRecords = allStudentRecords.filter(r => r.status === 'Present').length;
-        const percentage = totalRecords > 0 ? (presentRecords / totalRecords) * 100 : 0;
+  React.useEffect(() => {
+    const queryId = ++reportQueryId.current;
+    if (!reportDepartmentId || !reportYear || !reportDivision) {
+      setReportRows([]);
+      setReportCursor(null);
+      setReportHasMore(false);
+      setIsLoadingReport(false);
+      return;
+    }
 
-        const markedByTeacher = record ? teachers.find(t => t.id === record.markedByTeacherId) : null;
+    setIsLoadingReport(true);
+    setReportRows([]);
+    setReportCursor(null);
+    setReportHasMore(false);
+    fetchDataPage<TeacherAttendanceRow>('teacherReport', reportParameters())
+      .then(page => {
+        if (queryId !== reportQueryId.current) return;
+        setReportRows(page?.items || []);
+        setReportCursor(page?.nextCursor || null);
+        setReportHasMore(page?.hasMore || false);
+      })
+      .finally(() => {
+        if (queryId === reportQueryId.current) setIsLoadingReport(false);
+      });
 
-        return {
-            ...student,
-            status: record?.status || 'Not Marked',
-            attendancePercentage: percentage,
-            hasRecords: totalRecords > 0,
-            markedBy: markedByTeacher ? markedByTeacher.name : 'N/A',
-        };
-    });
-  }, [students, teachers, attendanceRecords, reportDepartmentId, reportDivision, reportDate, reportYear]);
+    return () => {
+      reportQueryId.current += 1;
+    };
+  }, [reportDepartmentId, reportYear, reportDivision, reportDate]);
+
+  const departmentIds = teacherDepartments.map(c => c.id);
+  const teacherStudents = departmentIds.reduce(
+    (total, departmentId) => total + (dataSummary?.studentsByDepartment.find(item => item._id === departmentId)?.active || 0),
+    0,
+  );
+  const overallAttendanceByDept = teacherDepartments.map(department => {
+    const summary = dataSummary?.attendanceByDepartment.find(item => item.departmentId === department.id);
+    return {
+      name: department.name,
+      attendance: summary?.total
+        ? parseFloat(((summary.present / summary.total) * 100).toFixed(2))
+        : 0,
+    };
+  });
+  const reportData = reportRows;
 
   const dataForDownload = useMemo(() => {
     return reportData.map(student => ({
@@ -84,6 +108,51 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, 
         "Marked By": student.markedBy,
     }));
   }, [reportData]);
+
+  const handleLoadMoreReportRows = async () => {
+    if (!reportHasMore || !reportCursor || isLoadingReport) return;
+    const queryId = reportQueryId.current;
+    setIsLoadingReport(true);
+    const page = await fetchDataPage<TeacherAttendanceRow>('teacherReport', {
+      ...reportParameters(),
+      cursor: reportCursor,
+    });
+    if (queryId === reportQueryId.current && page) {
+      setReportRows(current => [...current, ...page.items]);
+      setReportCursor(page.nextCursor);
+      setReportHasMore(page.hasMore);
+    }
+    if (queryId === reportQueryId.current) setIsLoadingReport(false);
+  };
+
+  const handlePrepareDownload = async () => {
+    if (!reportDepartmentId || !reportYear || !reportDivision || isLoadingReport) return;
+    const queryId = reportQueryId.current;
+    let rows = reportRows;
+    let cursor = reportCursor;
+    let hasMore = reportHasMore;
+    setIsLoadingReport(true);
+    while (hasMore && cursor && queryId === reportQueryId.current) {
+      const page = await fetchDataPage<TeacherAttendanceRow>('teacherReport', {
+        ...reportParameters(),
+        cursor,
+      });
+      if (!page) {
+        if (queryId === reportQueryId.current) setIsLoadingReport(false);
+        return;
+      }
+      rows = [...rows, ...page.items];
+      cursor = page.nextCursor;
+      hasMore = page.hasMore;
+    }
+    if (queryId === reportQueryId.current) {
+      setReportRows(rows);
+      setReportCursor(cursor);
+      setReportHasMore(hasMore);
+      setDownloadModalOpen(true);
+      setIsLoadingReport(false);
+    }
+  };
   
   const filenamePrefix = useMemo(() => {
     if (!reportDepartmentId || !reportYear || !reportDivision) return 'attendance-report';
@@ -101,7 +170,7 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, 
             </Card>
             <Card>
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled Students</span>
-                <p className="text-3xl sm:text-4xl font-mono font-bold text-slate-900 tracking-tight mt-1.5">{teacherStudents.length}</p>
+                <p className="text-3xl sm:text-4xl font-mono font-bold text-slate-900 tracking-tight mt-1.5">{teacherStudents}</p>
                 <p className="text-xs text-slate-500 mt-1">Across assigned academic programs</p>
             </Card>
         </div>
@@ -110,7 +179,7 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, 
             <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-3">Enrolled Roster by Department</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {teacherDepartments.map(department => {
-                    const studentCount = students.filter(s => s.departmentId === department.id).length;
+                    const studentCount = dataSummary?.studentsByDepartment.find(item => item._id === department.id)?.active || 0;
                     return (
                         <Card key={department.id}>
                             <h3 className="text-xs sm:text-sm font-bold text-slate-800">{department.name}</h3>
@@ -150,12 +219,12 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, 
                 <p className="text-xs text-slate-500">Filter and export institutional register by department, year, and section</p>
             </div>
             <button
-                onClick={() => setDownloadModalOpen(true)}
-                disabled={reportData.length === 0}
+                onClick={handlePrepareDownload}
+                disabled={reportData.length === 0 || isLoadingReport}
                 className="min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 transition-all active:scale-98 flex items-center justify-center gap-2 shadow-xs"
             >
                 <DownloadIcon className="w-4 h-4" />
-                Download Report
+                {isLoadingReport ? 'Loading Report…' : 'Download Report'}
             </button>
         </div>
         
@@ -255,6 +324,16 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ teacher, students, 
             </table>
             {reportData.length === 0 && <p className="text-center text-slate-500 py-6 text-xs sm:text-sm">No students found for this selection.</p>}
         </div>
+        {reportHasMore && (
+            <button
+                type="button"
+                onClick={handleLoadMoreReportRows}
+                disabled={isLoadingReport}
+                className="w-full min-h-[42px] mt-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+                {isLoadingReport ? 'Loading records…' : 'Load next 100 students'}
+            </button>
+        )}
     </Card>
     <DownloadReportModal 
         isOpen={isDownloadModalOpen}

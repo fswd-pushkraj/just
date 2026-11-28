@@ -97,12 +97,9 @@ const Dashboard: React.FC<DashboardProps> = ({
             />;
         }
         return <TeacherDashboard 
-            teacher={teacherUser} 
-            students={students} 
-            attendanceRecords={attendanceRecords} 
             activeView={activeView} 
             teacherDepartments={activeDepartments}
-            teachers={teachers}
+            dataSummary={dataSummary}
         />;
       }
       case UserRole.Admin:
