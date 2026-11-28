@@ -1,11 +1,9 @@
-const CACHE_NAME = 'ams-portal-v2';
+const CACHE_NAME = 'ams-portal-v3';
 const URLS_TO_CACHE = [
   '/',
   '/index.html',
-  '/index.css',
   '/icon.svg',
   '/manifest.json',
-  'https://cdn.tailwindcss.com',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'

@@ -1,10 +1,193 @@
+@import "tailwindcss";
+
+@theme {
+    --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+    --color-slate-50: #f5f8fc;
+    --color-slate-100: #edf2f8;
+    --color-slate-200: #dce5ef;
+    --color-slate-300: #c2cfdd;
+    --color-slate-400: #91a1b5;
+    --color-slate-500: #64758b;
+    --color-slate-600: #4a5b71;
+    --color-slate-700: #34445a;
+    --color-slate-800: #24344a;
+    --color-slate-900: #17263d;
+    --color-slate-950: #0b1528;
+
+    --color-emerald-50: #e9fbf5;
+    --color-emerald-100: #cef5e7;
+    --color-emerald-200: #a4ead3;
+    --color-emerald-300: #6fdbc0;
+    --color-emerald-400: #38c6a5;
+    --color-emerald-500: #16ad8a;
+    --color-emerald-600: #0e8e73;
+    --color-emerald-700: #11715e;
+    --color-emerald-800: #125a4e;
+    --color-emerald-900: #124a41;
+    --color-emerald-950: #082c28;
+}
+
 /* General styles */
+html {
+    min-height: 100%;
+    scroll-behavior: smooth;
+}
+
+body {
+    min-width: 320px;
+    min-height: 100vh;
+    overflow-x: hidden;
+    margin: 0;
+}
+
+#root {
+    min-height: 100vh;
+    min-height: 100dvh;
+}
+
 body {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background-color: #f8fafc; /* slate-50 */
-    color: #0f172a; /* slate-900 */
+    background-color: #f5f8fc;
+    color: #17263d;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+.app-shell {
+    height: 100vh;
+    height: 100dvh;
+}
+
+.mobile-safe-bottom {
+    height: calc(4rem + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
+}
+
+.app-dashboard-main {
+    min-width: 0;
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+}
+
+.notification-popover {
+    width: min(20rem, calc(100vw - 2rem));
+}
+
+.app-card {
+    border-color: #e2eaf3;
+    box-shadow: 0 8px 28px rgb(23 38 61 / 5%);
+    transition: box-shadow 180ms ease, border-color 180ms ease, transform 180ms ease;
+    animation: appEnter 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.gateway-service-grid > .app-card:nth-child(1) {
+    animation-delay: 30ms;
+}
+
+.gateway-service-grid > .app-card:nth-child(2) {
+    animation-delay: 75ms;
+}
+
+.gateway-service-grid > .app-card:nth-child(3) {
+    animation-delay: 120ms;
+}
+
+.gateway-service-grid > .app-card:nth-child(4) {
+    animation-delay: 165ms;
+}
+
+.app-nav-link {
+    border-radius: 0.9rem;
+}
+
+.app-nav-link:active {
+    background-color: rgb(255 255 255 / 10%);
+}
+
+@media (hover: hover) {
+    .app-card:hover {
+        border-color: #c8d8e6;
+        box-shadow: 0 14px 36px rgb(23 38 61 / 9%);
+        transform: translateY(-2px);
+    }
+}
+
+button:not(:disabled) {
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 160ms ease, box-shadow 160ms ease, background-color 160ms ease, color 160ms ease;
+}
+
+button:not(:disabled):active {
+    transform: scale(0.985);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+    outline: 3px solid rgb(22 173 138 / 35%);
+    outline-offset: 2px;
+}
+
+.animate-in {
+    animation: appEnter 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.zoom-in-95 {
+    --app-enter-scale: 0.97;
+}
+
+@keyframes appEnter {
+    from {
+        opacity: 0;
+        transform: translateY(8px) scale(var(--app-enter-scale, 1));
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@media (min-width: 1024px) {
+    .mobile-safe-bottom {
+        height: 100vh;
+        height: 100dvh;
+        padding-bottom: 0;
+    }
+
+    @media (max-width: 640px) {
+        input,
+        select,
+        textarea {
+            font-size: 16px !important;
+        }
+
+        .app-card:hover {
+            transform: none;
+        }
+
+        .app-dashboard-main {
+            padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+        }
+
+        [class~="text-xs"] {
+            font-size: 0.8125rem;
+            line-height: 1.2rem;
+        }
+
+        [class~="text-[11px]"] {
+            font-size: 0.75rem;
+        }
+
+        [class~="text-[10px]"] {
+            font-size: 0.6875rem;
+        }
+    }
+
+    .app-dashboard-main {
+        padding-bottom: 1.5rem;
+    }
 }
 
 /* Keyframe Animations */

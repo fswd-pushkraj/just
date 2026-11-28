@@ -43,20 +43,20 @@ const Header: React.FC<HeaderProps> = ({ user, onLogout, notifications, setNotif
   }
 
   return (
-    <header className="flex items-center justify-between px-4 sm:px-6 py-3.5 bg-white border-b border-slate-200 sticky top-0 z-30 shadow-2xs">
-      <div>
+    <header className="dashboard-header sticky top-0 z-30 flex items-center justify-between gap-2 px-3 sm:px-6 py-3 bg-white/90 border-b border-slate-200/80 shadow-sm backdrop-blur-xl">
+      <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <h1 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+          <h1 className="min-w-0 truncate text-sm sm:text-lg font-bold text-slate-900 tracking-tight">
             <span className="hidden sm:inline">Welcome, </span>{user.name}
           </h1>
-          <span className="text-[10px] font-mono uppercase bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 px-2 py-0.5 rounded-full font-semibold">
+          <span className="shrink-0 text-[9px] sm:text-[10px] font-mono uppercase bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 sm:px-2 py-0.5 rounded-full font-semibold">
             {user.role}
           </span>
         </div>
-        <p className="text-[11px] text-slate-500 font-medium">AMS Polytechnic Management Console</p>
+        <p className="hidden sm:block truncate text-[11px] text-slate-500 font-medium">AMS Polytechnic Management Console</p>
       </div>
 
-      <div className="flex items-center space-x-2 sm:space-x-3">
+      <div className="flex shrink-0 items-center space-x-2 sm:space-x-3">
         <div className="relative" ref={notifRef}>
             <button 
                 onClick={() => setNotifOpen(!isNotifOpen)}
@@ -71,7 +71,7 @@ const Header: React.FC<HeaderProps> = ({ user, onLogout, notifications, setNotif
                 )}
             </button>
             {isNotifOpen && (
-                 <div className="origin-top-right absolute right-0 mt-2 w-80 rounded-2xl shadow-xl bg-white border border-slate-200 focus:outline-none z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                 <div className="notification-popover origin-top-right absolute right-0 mt-2 rounded-2xl shadow-xl bg-white border border-slate-200 focus:outline-none z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                     <div className="p-3.5 bg-slate-50 flex justify-between items-center border-b border-slate-200">
                         <h3 className="font-bold text-xs uppercase tracking-wider text-slate-800">Notifications</h3>
                         {unreadCount > 0 && (

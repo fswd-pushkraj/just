@@ -18,15 +18,15 @@ const NavLink: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`flex flex-col items-center justify-center h-full w-full p-2 text-slate-400 transition-all duration-150 cursor-pointer
-                lg:flex-row lg:justify-start lg:w-auto lg:h-auto lg:px-4 lg:py-3 lg:rounded-xl relative
+    className={`app-nav-link flex min-w-0 flex-1 flex-col items-center justify-center h-full w-full p-1.5 sm:p-2 text-slate-400 transition-all duration-200 cursor-pointer
+                lg:flex-row lg:flex-none lg:justify-start lg:w-auto lg:h-auto lg:px-4 lg:py-3 lg:rounded-xl relative
                 hover:bg-slate-800 hover:text-white 
                 ${isActive ? 'text-white bg-slate-800 font-bold shadow-xs' : 'font-medium'}`}
   >
     <div className={`transition-transform duration-150 ${isActive ? 'scale-110 text-emerald-400' : ''}`}>
       {icon}
     </div>
-    <span className="text-[11px] mt-1 lg:text-sm lg:mt-0 lg:ml-3 tracking-tight truncate">{label}</span>
+    <span className="max-w-full text-[10px] sm:text-[11px] mt-1 lg:text-sm lg:mt-0 lg:ml-3 tracking-tight truncate">{label}</span>
     {isActive && (
       <span className="hidden lg:block absolute left-0 top-2 bottom-2 w-1 bg-gradient-to-b from-emerald-400 to-teal-500 rounded-r-full"></span>
     )}
@@ -63,7 +63,7 @@ const Sidebar: React.FC<SidebarProps> = ({ userRole, activeView, setActiveView, 
 
     return (
         <aside className="
-            fixed bottom-0 inset-x-0 z-30 h-16 bg-slate-900 border-t border-slate-800 shadow-lg backdrop-blur-md
+            mobile-safe-bottom fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 border-t border-slate-800/80 shadow-[0_-8px_24px_rgba(15,23,42,0.12)] backdrop-blur-xl
             lg:relative lg:flex lg:flex-col lg:h-screen lg:w-64 lg:inset-y-0 lg:border-t-0 lg:border-r lg:border-slate-800 lg:px-4 lg:py-6
         ">
             {/* Desktop Brand Header */}
@@ -81,7 +81,7 @@ const Sidebar: React.FC<SidebarProps> = ({ userRole, activeView, setActiveView, 
                 </div>
             </div>
 
-            <nav className="flex justify-between sm:justify-around items-center h-full overflow-x-auto px-1 lg:px-0 lg:overflow-visible lg:flex-col lg:items-stretch lg:mt-6 lg:flex-1 lg:space-y-1">
+            <nav className="flex justify-between sm:justify-around items-center h-full overflow-x-auto px-1 lg:h-auto lg:min-h-0 lg:px-0 lg:overflow-y-auto lg:overflow-x-visible lg:flex-col lg:items-stretch lg:mt-6 lg:flex-1 lg:space-y-1">
                 {navItems.map((item) => (
                     <NavLink
                         key={item.view}
@@ -93,7 +93,7 @@ const Sidebar: React.FC<SidebarProps> = ({ userRole, activeView, setActiveView, 
                 ))}
 
                 {/* Mobile-only logout tab */}
-                <div className="lg:hidden">
+                <div className="flex min-w-0 flex-1 lg:hidden">
                     <NavLink
                         icon={<LogoutIcon className="w-5 h-5" />}
                         label="Logout"

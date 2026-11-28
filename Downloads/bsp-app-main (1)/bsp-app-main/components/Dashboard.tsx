@@ -122,11 +122,11 @@ const Dashboard: React.FC<DashboardProps> = ({
   };
 
   return (
-    <div className="flex h-screen bg-slate-50 font-sans">
+    <div className="app-shell flex bg-slate-50 font-sans">
       <Sidebar userRole={user.role} activeView={activeView} setActiveView={setActiveView} onLogout={onLogout} />
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Header user={user} onLogout={onLogout} notifications={notifications} setNotifications={setNotifications} setActiveView={setActiveView} />
-        <main className="flex-1 overflow-x-hidden overflow-y-auto bg-slate-50 p-4 sm:p-6 pb-20 lg:pb-6 fade-in">
+        <main className="app-dashboard-main min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-slate-50 px-3 py-4 sm:p-6 fade-in">
           {renderContent()}
         </main>
       </div>

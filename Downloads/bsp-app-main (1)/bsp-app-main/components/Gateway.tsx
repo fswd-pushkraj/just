@@ -95,22 +95,22 @@ const Gateway: React.FC<GatewayProps> = ({
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-900">
       {/* 3-Zone Top Bar Contract */}
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-40 shadow-sm backdrop-blur-md bg-slate-900/98">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 min-h-16 flex items-center justify-between gap-2 sm:gap-8">
           {/* Zone 1: Brand Wordmark with vibrant gradient icon matching Parent Portal */}
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center font-black text-sm tracking-wider shadow-md">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center font-black text-sm tracking-wider shadow-md">
               AMS
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="text-base font-extrabold tracking-tight text-white block leading-tight">
+                <span className="text-sm sm:text-base font-extrabold tracking-tight text-white block leading-tight truncate">
                   Polytechnic Academic Portal
                 </span>
-                <span className="hidden sm:inline-block text-[10px] font-mono uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-semibold">
+                <span className="hidden lg:inline-block shrink-0 text-[10px] font-mono uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-semibold">
                   MSBTE K-Scheme
                 </span>
               </div>
-              <span className="text-[11px] text-slate-300 font-medium block">
+              <span className="hidden sm:block text-[10px] lg:text-[11px] text-slate-300 font-medium truncate">
                 College Attendance & Continuous Evaluation System · Institute Code: 6013
               </span>
             </div>
@@ -151,13 +151,14 @@ const Gateway: React.FC<GatewayProps> = ({
           </nav>
 
           {/* Zone 3: Primary Action (Staff & Faculty Login) */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex shrink-0 items-center">
             <button
               onClick={onOpenStaffLogin}
-              className="px-4 py-2 min-h-[44px] text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-xs hover:shadow transition-all whitespace-nowrap flex items-center gap-2 cursor-pointer active:scale-95"
+              className="px-3 sm:px-4 py-2 min-h-[44px] text-[11px] sm:text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-xs hover:shadow transition-all whitespace-nowrap flex items-center gap-1.5 sm:gap-2 cursor-pointer active:scale-95"
             >
-              <span>Staff & Faculty Login</span>
-              <span aria-hidden="true">→</span>
+              <span className="sm:hidden">Sign In</span>
+              <span className="hidden sm:inline">Staff &amp; Faculty Login</span>
+              <span className="hidden sm:inline" aria-hidden="true">→</span>
             </button>
           </div>
         </div>
@@ -235,10 +236,10 @@ const Gateway: React.FC<GatewayProps> = ({
         </div>
 
         {/* 4 Interactive Service Cards Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6 lg:gap-8">
+        <div className="gateway-service-grid grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 lg:gap-8">
           
           {/* Card 1: Faculty Login for Student Report & Term Work */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 hover:border-indigo-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
+          <div className="app-card bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 hover:border-indigo-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
             <div>
               <div className="flex items-center justify-between mb-4">
                 <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white flex items-center justify-center font-bold text-xl shadow-xs group-hover:scale-105 transition-transform">
@@ -308,7 +309,7 @@ const Gateway: React.FC<GatewayProps> = ({
           </div>
 
           {/* Card 2: Administrator / HOD Portal */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 hover:border-sky-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
+          <div className="app-card bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 hover:border-sky-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
             <div>
               <div className="flex items-center justify-between mb-4">
                 <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center font-bold text-xl shadow-xs group-hover:scale-105 transition-transform">
@@ -362,7 +363,7 @@ const Gateway: React.FC<GatewayProps> = ({
           </div>
 
           {/* Card 3: Approvals Desk */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 hover:border-blue-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
+          <div className="app-card bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 hover:border-blue-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
             <div>
               <div className="flex items-center justify-between mb-4">
                 <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center font-bold text-xl shadow-xs group-hover:scale-105 transition-transform">
@@ -416,7 +417,7 @@ const Gateway: React.FC<GatewayProps> = ({
           </div>
 
           {/* Card 4: Parents & Guardian Portal */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 hover:border-emerald-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
+          <div className="app-card bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 hover:border-emerald-500 hover:shadow-xl transition-all duration-300 flex flex-col justify-between group">
             <div>
               <div className="flex items-center justify-between mb-4">
                 <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center font-bold text-xl shadow-xs group-hover:scale-105 transition-transform">
