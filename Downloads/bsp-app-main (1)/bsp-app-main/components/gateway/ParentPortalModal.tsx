@@ -1,14 +1,10 @@
 import React, { useState } from 'react';
-import { Student, AttendanceRecord, TermWorkRecord, StudentApplication, Department } from '../../types';
-import { getParentPassword, getDepartmentCode } from '../../constants';
+import { Department, ParentPortalData } from '../../types';
 import PrintWardDossierModal from './PrintWardDossierModal';
 
 interface ParentPortalModalProps {
-  students: Student[];
-  departments: Department[];
-  attendanceRecords: AttendanceRecord[];
-  termWorkRecords: TermWorkRecord[];
-  applications: StudentApplication[];
+  departments: Pick<Department, 'id' | 'name'>[];
+  onAuthenticate: (departmentId: string, rollNumber: string, passcode: string) => Promise<ParentPortalData>;
   onClose: () => void;
 }
 
@@ -43,17 +39,16 @@ interface MeetingBooking {
 }
 
 const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
-  students,
   departments,
-  attendanceRecords,
-  termWorkRecords,
-  applications,
+  onAuthenticate,
   onClose,
 }) => {
-  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>(departments[0]?.id || '');
+  const [rollNumber, setRollNumber] = useState<string>('');
   const [enteredPassword, setEnteredPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
-  const [authenticatedStudent, setAuthenticatedStudent] = useState<Student | null>(null);
+  const [portalData, setPortalData] = useState<ParentPortalData | null>(null);
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('student_access');
   const [showPrintDossier, setShowPrintDossier] = useState<boolean>(false);
 
@@ -116,32 +111,26 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
   const [paymentSuccessToast, setPaymentSuccessToast] = useState<string>('');
   const [receiptToast, setReceiptToast] = useState<string>('');
 
-  // Quick helper to fill demo credentials
-  const handleSelectDemoStudent = (st: Student) => {
-    setSelectedStudentId(st.id);
-    const code = getParentPassword(st);
-    setEnteredPassword(code);
-    setError('');
-  };
-
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-
-    const targetStudent = students.find(s => s.id === selectedStudentId);
-    if (!targetStudent) {
-      setError('Please select or search for your child from the student roster.');
-      return;
+    setIsAuthenticating(true);
+    try {
+      const data = await onAuthenticate(selectedDepartmentId, rollNumber.trim(), enteredPassword.trim());
+      setPortalData(data);
+    } catch (loginError) {
+      setError(loginError instanceof Error ? loginError.message : 'Parent sign-in could not be completed.');
+    } finally {
+      setIsAuthenticating(false);
     }
+  };
 
-    const expectedPassword = getParentPassword(targetStudent).toUpperCase();
-    const cleanEntered = enteredPassword.trim().toUpperCase();
-
-    if (cleanEntered === expectedPassword) {
-      setAuthenticatedStudent(targetStudent);
-    } else {
-      setError(`Invalid parent access password for ${targetStudent.name}. Expected format: ${getDepartmentCode(targetStudent.departmentId)}-XXXXXX`);
-    }
+  const handleClose = () => {
+    setPortalData(null);
+    setEnteredPassword('');
+    setRollNumber('');
+    setError('');
+    onClose();
   };
 
   const handleAddGrievance = (e: React.FormEvent) => {
@@ -196,17 +185,16 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
     setTimeout(() => setReceiptToast(''), 4000);
   };
 
-  // If authenticated, calculate all child data
-  const student = authenticatedStudent;
-  const department = student ? departments.find(d => d.id === student.departmentId) : undefined;
-  const studentAttendance = student ? attendanceRecords.filter(r => r.studentId === student.id) : [];
+  const student = portalData?.student;
+  const department = portalData?.department;
+  const studentAttendance = portalData?.attendanceRecords || [];
   const totalClasses = studentAttendance.length;
   const presentClasses = studentAttendance.filter(r => r.status === 'Present').length;
   const attendancePct = totalClasses > 0 ? (presentClasses / totalClasses) * 100 : 0;
   const isDefaulter = attendancePct < 75 && totalClasses > 0;
 
-  const termWork = student ? termWorkRecords.find(t => t.studentId === student.id) : null;
-  const studentApps = student ? applications.filter(a => a.studentId === student.id) : [];
+  const termWork = portalData?.termWorkRecords[0] || null;
+  const studentApps = portalData?.applications || [];
 
   // Generate realistic derived registration IDs based on student roll & dept
   const prnNumber = student ? `2023${student.departmentId.toUpperCase().slice(0, 3)}00${student.rollNumber}` : '';
@@ -314,7 +302,7 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white transition-colors shrink-0 text-sm font-bold"
             aria-label="Close"
           >
@@ -331,7 +319,7 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
               </div>
               <h3 className="text-base sm:text-lg font-bold text-slate-900">Parent Secure Authentication</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Enter your ward's name and the specialized institutional access password provided by the Registrar's Office to unlock their 360° academic profile.
+                Enter your ward's name and the institutional access code provided by their class teacher or the Registrar's Office to unlock their 360° academic profile.
               </p>
             </div>
 
@@ -345,89 +333,69 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
             <form onSubmit={handleLogin} className="max-w-md mx-auto space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-                  1. Select Student Name & Roll Number
+                  1. Student Department
                 </label>
                 <select
-                  value={selectedStudentId}
+                  required
+                  value={selectedDepartmentId}
                   onChange={e => {
-                    setSelectedStudentId(e.target.value);
+                    setSelectedDepartmentId(e.target.value);
                     setError('');
                   }}
                   className="w-full min-h-[48px] px-3.5 py-2.5 text-xs sm:text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-xs"
                 >
-                  <option value="">-- Choose student from college roster --</option>
-                  {students.map(s => {
-                    const dept = departments.find(d => d.id === s.departmentId);
-                    return (
-                      <option key={s.id} value={s.id}>
-                        {s.name} (Roll: {s.rollNumber}) · {dept?.name || 'Diploma'} · {s.year}-{s.division}
-                      </option>
-                    );
-                  })}
+                  <option value="">-- Select department --</option>
+                  {departments.map(departmentOption => (
+                    <option key={departmentOption.id} value={departmentOption.id}>{departmentOption.name}</option>
+                  ))}
                 </select>
               </div>
 
               <div>
-                <div className="flex flex-wrap justify-between items-center gap-1 mb-1.5">
-                  <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
-                    2. Institutional Parent Security Password
-                  </label>
-                  <span className="text-[10px] text-slate-400 font-mono">Format: [DEPT]-6DIGITS</span>
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                  2. Student Roll Number
+                </label>
                 <input
+                  required
                   type="text"
-                  placeholder="e.g. ME-849201 or CS-492104"
+                  autoComplete="off"
+                  value={rollNumber}
+                  onChange={e => {
+                    setRollNumber(e.target.value);
+                    setError('');
+                  }}
+                  placeholder="Enter the registered roll number"
+                  className="w-full min-h-[48px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-white font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                  3. Parent Passcode
+                </label>
+                <input
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Enter the passcode provided by the Registrar"
                   value={enteredPassword}
-                  onChange={e => setEnteredPassword(e.target.value)}
+                  onChange={e => {
+                    setEnteredPassword(e.target.value);
+                    setError('');
+                  }}
                   className="w-full min-h-[48px] px-3.5 py-2.5 text-sm sm:text-base border border-slate-300 rounded-xl bg-white font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-xs"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full min-h-[48px] py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl transition-all shadow-sm hover:shadow flex items-center justify-center gap-2"
+                disabled={isAuthenticating || !departments.length}
+                className="w-full min-h-[48px] py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl transition-all shadow-sm hover:shadow flex items-center justify-center gap-2 disabled:opacity-50"
               >
-                <span>Unlock Ward Academic & Services Portal</span>
-                <span>→</span>
+                <span>{isAuthenticating ? 'Verifying...' : 'Unlock Ward Academic & Services Portal'}</span>
+                {!isAuthenticating && <span>→</span>}
               </button>
             </form>
-
-            {/* Quick Demo Helper */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 max-w-lg mx-auto">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                <span className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <span>🧪</span> One-Click Test Parent Credentials
-                </span>
-                <span className="text-[10px] text-slate-500 font-mono">Tap To Autofill</span>
-              </div>
-              <p className="text-[11px] text-slate-500 mt-2 mb-3">
-                Click any student below to immediately populate their secure parent credentials and verify the post-login dashboard modules:
-              </p>
-              <div className="space-y-2 text-xs">
-                {students.slice(0, 4).map(st => {
-                  const demoCode = getParentPassword(st);
-                  const dept = departments.find(d => d.id === st.departmentId);
-                  return (
-                    <div
-                      key={st.id}
-                      onClick={() => handleSelectDemoStudent(st)}
-                      className="p-3 rounded-xl bg-white border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 cursor-pointer flex flex-col xs:flex-row xs:items-center justify-between gap-2 transition-all shadow-xs group min-h-[52px]"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 group-hover:text-emerald-800 text-xs sm:text-sm truncate">{st.name}</p>
-                        <p className="text-[11px] text-slate-500 truncate">{dept?.name} · Roll: {st.rollNumber} · Class: {st.year}-{st.division}</p>
-                      </div>
-                      <div className="flex items-center justify-between xs:justify-end gap-2 shrink-0">
-                        <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg group-hover:bg-emerald-600 group-hover:text-white transition-colors">
-                          {demoCode}
-                        </span>
-                        <span className="text-[10px] text-slate-400">Autofill ↵</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
           </div>
         ) : (
           /* Authenticated Parent Child Dashboard with 7 Requested Modules */
@@ -459,9 +427,9 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <div className="hidden md:block text-right mr-1">
                   <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold border border-emerald-200">
-                    PIN: {getParentPassword(student)}
+                    Verified Guardian
                   </span>
-                  <p className="text-[9px] text-slate-400 mt-0.5">Verified Guardian Session</p>
+                  <p className="text-[9px] text-slate-400 mt-0.5">Scoped student record</p>
                 </div>
                 <button
                   onClick={() => setShowPrintDossier(true)}
@@ -472,8 +440,10 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
                 </button>
                 <button
                   onClick={() => {
-                    setAuthenticatedStudent(null);
+                    setPortalData(null);
                     setEnteredPassword('');
+                    setRollNumber('');
+                    setError('');
                   }}
                   className="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors flex items-center justify-center"
                 >
@@ -1821,27 +1791,8 @@ const ParentPortalModal: React.FC<ParentPortalModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
-                        <span className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">Parent Passcode</span>
-                        <div className="flex items-center gap-3">
-                          <span className="font-mono text-base font-extrabold text-emerald-800 bg-emerald-100 border border-emerald-300 px-3 py-1 rounded-lg">
-                            {getParentPassword(student)}
-                          </span>
-                          <span className="text-emerald-700 font-semibold text-[11px]">Active & Verified</span>
-                        </div>
-                        <p className="text-slate-500 text-[11px] mt-1">
-                          Passcode assigned during admission CAP confirmation. Linked exclusively to Roll {student.rollNumber}.
-                        </p>
-                      </div>
-
-                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
-                        <span className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">Emergency Recovery Mobile</span>
-                        <p className="font-mono text-sm font-bold text-slate-900">+91 94220 81923 (Father)</p>
-                        <p className="text-slate-500 text-[11px]">
-                          OTP verification required if passcode reset is requested. Changes must be verified at Registrar counter.
-                        </p>
-                      </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                      This portal does not display or store your parent passcode in the browser. Contact the Registrar's Office to update or recover it.
                     </div>
                   </div>
 

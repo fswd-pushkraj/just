@@ -5,6 +5,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsive
 import { DownloadIcon } from './common/Icons';
 import DownloadReportModal from './common/DownloadReportModal';
 import { fetchDataPage } from '../utils/dataApi';
+import { getParentPassword } from '../constants';
 
 interface TeacherDashboardProps {
   activeView: string;
@@ -17,6 +18,9 @@ type TeacherAttendanceRow = {
   name: string;
   mobile: string;
   rollNumber: string;
+  departmentId: string;
+  year: string;
+  division: string;
   status: 'Present' | 'Absent' | 'Not Marked';
   attendancePercentage: number;
   hasRecords: boolean;
@@ -33,6 +37,98 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ activeView, teacher
   const [reportHasMore, setReportHasMore] = useState(false);
   const [isLoadingReport, setIsLoadingReport] = useState(false);
   const reportQueryId = useRef(0);
+  const [manageDepartmentId, setManageDepartmentId] = useState('');
+  const [manageYear, setManageYear] = useState('');
+  const [manageDivision, setManageDivision] = useState('');
+  const [managedStudents, setManagedStudents] = useState<TeacherAttendanceRow[]>([]);
+  const [manageStudentsCursor, setManageStudentsCursor] = useState<string | null>(null);
+  const [hasMoreManagedStudents, setHasMoreManagedStudents] = useState(false);
+  const [isLoadingManagedStudents, setIsLoadingManagedStudents] = useState(false);
+  const [manageStudentsError, setManageStudentsError] = useState('');
+  const manageStudentsQueryId = useRef(0);
+
+  React.useEffect(() => {
+    if (!manageDepartmentId && teacherDepartments.length > 0) {
+      setManageDepartmentId(teacherDepartments[0].id);
+    }
+  }, [manageDepartmentId, teacherDepartments]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const queryId = ++manageStudentsQueryId.current;
+    if (!manageDepartmentId || !manageYear || !manageDivision) {
+      setManagedStudents([]);
+      setManageStudentsCursor(null);
+      setHasMoreManagedStudents(false);
+      setManageStudentsError('');
+      setIsLoadingManagedStudents(false);
+      return;
+    }
+
+    setIsLoadingManagedStudents(true);
+    setManageStudentsError('');
+    setManagedStudents([]);
+    setManageStudentsCursor(null);
+    setHasMoreManagedStudents(false);
+    fetchDataPage<TeacherAttendanceRow>('teacherReport', {
+      departmentId: manageDepartmentId,
+      year: manageYear,
+      division: manageDivision,
+      date: new Date().toISOString().split('T')[0],
+    }).then(page => {
+      if (cancelled || queryId !== manageStudentsQueryId.current) return;
+      if (!page) {
+        setManagedStudents([]);
+        setManageStudentsCursor(null);
+        setHasMoreManagedStudents(false);
+        setManageStudentsError('Unable to load students. Please try again.');
+        return;
+      }
+      setManagedStudents(page.items);
+      setManageStudentsCursor(page.nextCursor);
+      setHasMoreManagedStudents(page.hasMore);
+    }).catch(error => {
+      if (cancelled || queryId !== manageStudentsQueryId.current) return;
+      console.error('Unable to load teacher student list:', error);
+      setManageStudentsError('Unable to load students. Please try again.');
+    }).finally(() => {
+      if (!cancelled && queryId === manageStudentsQueryId.current) setIsLoadingManagedStudents(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [manageDepartmentId, manageYear, manageDivision]);
+
+  const handleLoadMoreManagedStudents = async () => {
+    if (!manageStudentsCursor || isLoadingManagedStudents) return;
+    const queryId = manageStudentsQueryId.current;
+    setIsLoadingManagedStudents(true);
+    setManageStudentsError('');
+    try {
+      const page = await fetchDataPage<TeacherAttendanceRow>('teacherReport', {
+        departmentId: manageDepartmentId,
+        year: manageYear,
+        division: manageDivision,
+        date: new Date().toISOString().split('T')[0],
+        cursor: manageStudentsCursor,
+      });
+      if (queryId !== manageStudentsQueryId.current) return;
+      if (!page) {
+        setManageStudentsError('Unable to load more students. Please try again.');
+        return;
+      }
+      setManagedStudents(current => [...current, ...page.items]);
+      setManageStudentsCursor(page.nextCursor);
+      setHasMoreManagedStudents(page.hasMore);
+    } catch (error) {
+      if (queryId !== manageStudentsQueryId.current) return;
+      console.error('Unable to load more teacher student records:', error);
+      setManageStudentsError('Unable to load more students. Please try again.');
+    } finally {
+      if (queryId === manageStudentsQueryId.current) setIsLoadingManagedStudents(false);
+    }
+  };
   
   const divisionsInClass = useMemo(() => {
     if (!reportDepartmentId || !reportYear) return [];
@@ -344,10 +440,111 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ activeView, teacher
     </>
   );
 
+  const renderManageStudents = () => (
+    <Card>
+      <div className="mb-4">
+        <h2 className="text-base sm:text-lg font-bold text-slate-900">Manage Students</h2>
+        <p className="text-xs text-slate-500 mt-1">Share each parent portal authentication code directly with that student's parent or guardian.</p>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5 p-4 border rounded-2xl bg-slate-50/70 border-slate-200">
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Department</label>
+          <select
+            value={manageDepartmentId}
+            onChange={event => {
+              setManageDepartmentId(event.target.value);
+              setManageYear('');
+              setManageDivision('');
+            }}
+            className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white"
+          >
+            <option value="">Choose Department</option>
+            {teacherDepartments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Year</label>
+          <select
+            value={manageYear}
+            onChange={event => setManageYear(event.target.value)}
+            className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white"
+          >
+            <option value="">All Years</option>
+            {Object.values(StudentYear).map(year => <option key={year} value={year}>{year}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Division</label>
+          <select
+            value={manageDivision}
+            onChange={event => setManageDivision(event.target.value)}
+            className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white"
+          >
+            <option value="">All Divisions</option>
+            {Object.values(StudentDivision).map(division => <option key={division} value={division}>{division}</option>)}
+          </select>
+        </div>
+      </div>
+      {manageStudentsError && (
+        <p role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
+          {manageStudentsError}
+        </p>
+      )}
+      <div className="overflow-x-auto rounded-xl border border-slate-200">
+        <table className="min-w-full divide-y divide-slate-200">
+          <thead className="bg-slate-900 text-white">
+            <tr>
+              <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-300">Roll No.</th>
+              <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-300">Student</th>
+              <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-300">Year / Division</th>
+              <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-300">Parent Secure Authentication Code</th>
+            </tr>
+          </thead>
+          <tbody className="bg-white divide-y divide-slate-100">
+            {managedStudents.map(student => (
+              <tr key={student.id}>
+                <td className="px-5 py-3 whitespace-nowrap text-xs font-mono font-semibold text-slate-700">{student.rollNumber}</td>
+                <td className="px-5 py-3 whitespace-nowrap text-sm font-medium text-slate-900">{student.name}</td>
+                <td className="px-5 py-3 whitespace-nowrap text-xs text-slate-600">{student.year} / {student.division}</td>
+                <td className="px-5 py-3 whitespace-nowrap text-sm font-mono font-bold text-emerald-800">
+                  {getParentPassword({
+                    id: student.id,
+                    name: student.name,
+                    departmentId: student.departmentId,
+                    rollNumber: student.rollNumber,
+                  })}
+                </td>
+              </tr>
+            ))}
+            {!manageDepartmentId || !manageYear || !manageDivision ? (
+              <tr><td colSpan={4} className="px-5 py-6 text-center text-sm text-slate-500">Choose a department, year, and division to view students.</td></tr>
+            ) : !isLoadingManagedStudents && !manageStudentsError && managedStudents.length === 0 && (
+              <tr><td colSpan={4} className="px-5 py-6 text-center text-sm text-slate-500">No students found for these filters.</td></tr>
+            )}
+            {isLoadingManagedStudents && managedStudents.length === 0 && (
+              <tr><td colSpan={4} className="px-5 py-6 text-center text-sm text-slate-500">Loading student records…</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {hasMoreManagedStudents && (
+        <button
+          type="button"
+          onClick={handleLoadMoreManagedStudents}
+          disabled={isLoadingManagedStudents}
+          className="w-full min-h-[42px] mt-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          {isLoadingManagedStudents ? 'Loading records…' : 'Load next 100 students'}
+        </button>
+      )}
+    </Card>
+  );
+
   return (
     <div>
         <h1 className="text-xl sm:text-2xl font-bold text-slate-800 mb-6">{activeView}</h1>
         {activeView === 'Dashboard' && renderDashboard()}
+        {activeView === 'Manage Students' && renderManageStudents()}
         {activeView === 'View Reports' && renderReports()}
     </div>
   );

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { User, Student, Teacher, AttendanceRecord, UserRole, Department, Notification, DashboardDataSummary } from '../types';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { User, Student, Teacher, AttendanceRecord, UserRole, Department, Notification, DashboardDataSummary, StudentApplication } from '../types';
 import { MOCK_DEPARTMENTS } from '../constants';
 import Sidebar from './Sidebar';
 import Header from './Header';
@@ -9,6 +9,9 @@ import AdminDashboard from './AdminDashboard';
 import TeacherSelection from './TeacherSelection';
 import TeacherProfile from './TeacherProfile';
 import Toast from './common/Toast';
+import ApplicationsModal from './gateway/ApplicationsModal';
+
+const PortalShareModal = lazy(() => import('./common/PortalShareModal'));
 
 interface DashboardProps {
   user: User;
@@ -19,6 +22,9 @@ interface DashboardProps {
   setTeachers: React.Dispatch<React.SetStateAction<Teacher[]>>;
   attendanceRecords: AttendanceRecord[];
   setAttendanceRecords: React.Dispatch<React.SetStateAction<AttendanceRecord[]>>;
+  applications: StudentApplication[];
+  onUpdateApplication: (application: StudentApplication) => Promise<boolean>;
+  onStaffAuthSuccess: (user: User) => void;
   notifications: Notification[];
   setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>;
   departments?: Department[];
@@ -42,6 +48,9 @@ const Dashboard: React.FC<DashboardProps> = ({
     setTeachers,
     attendanceRecords,
     setAttendanceRecords,
+    applications,
+    onUpdateApplication,
+    onStaffAuthSuccess,
     notifications,
     setNotifications,
     departments,
@@ -49,6 +58,7 @@ const Dashboard: React.FC<DashboardProps> = ({
     refreshData,
 }) => {
   const [activeView, setActiveView] = useState('Dashboard');
+  const [showPortalSharing, setShowPortalSharing] = useState(false);
   const activeDepartments = (departments && departments.length > 0) ? departments : MOCK_DEPARTMENTS;
   
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -76,6 +86,23 @@ const Dashboard: React.FC<DashboardProps> = ({
 
 
   const renderContent = () => {
+    if (activeView === 'Approvals Desk' && user.role === UserRole.Admin) {
+      return (
+        <ApplicationsModal
+          applications={applications}
+          students={students}
+          departments={activeDepartments}
+          reviewingUser={user}
+          onStaffAuthSuccess={onStaffAuthSuccess}
+          onUpdateApplication={onUpdateApplication}
+          onOpenStudentApply={() => {
+            window.open(`${window.location.origin}/?portal=student`, '_blank', 'noopener,noreferrer');
+          }}
+          onClose={() => setActiveView('Dashboard')}
+        />
+      );
+    }
+
     switch (user.role) {
       case UserRole.Student:
         return <StudentDashboard student={user as Student} attendanceRecords={attendanceRecords} />;
@@ -125,11 +152,23 @@ const Dashboard: React.FC<DashboardProps> = ({
     <div className="app-shell flex bg-slate-50 font-sans">
       <Sidebar userRole={user.role} activeView={activeView} setActiveView={setActiveView} onLogout={onLogout} />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Header user={user} onLogout={onLogout} notifications={notifications} setNotifications={setNotifications} setActiveView={setActiveView} />
+        <Header
+          user={user}
+          onLogout={onLogout}
+          notifications={notifications}
+          setNotifications={setNotifications}
+          setActiveView={setActiveView}
+          onOpenPortalSharing={() => setShowPortalSharing(true)}
+        />
         <main className="app-dashboard-main min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-slate-50 px-3 py-4 sm:p-6 fade-in">
           {renderContent()}
         </main>
       </div>
+      {showPortalSharing && (
+        <Suspense fallback={null}>
+          <PortalShareModal onClose={() => setShowPortalSharing(false)} />
+        </Suspense>
+      )}
       {/* Toast Container */}
       <div aria-live="assertive" className="fixed inset-0 flex items-end px-4 py-6 pointer-events-none sm:p-6 sm:items-start z-50">
           <div className="w-full flex flex-col items-center space-y-4 sm:items-end">

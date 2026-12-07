@@ -43,12 +43,14 @@ const Sidebar: React.FC<SidebarProps> = ({ userRole, activeView, setActiveView, 
             case UserRole.Teacher:
                 return [
                     ...baseItems,
+                    { label: 'Manage Students', icon: <UsersIcon className="w-5 h-5" />, view: 'Manage Students' },
                     { label: 'Mark Attendance', icon: <ClipboardListIcon className="w-5 h-5" />, view: 'Mark Attendance' },
                     { label: 'View Reports', icon: <BookOpenIcon className="w-5 h-5" />, view: 'View Reports' },
                 ];
             case UserRole.Admin:
                 return [
                     ...baseItems,
+                { label: 'Approvals Desk', icon: <ClipboardListIcon className="w-5 h-5" />, view: 'Approvals Desk' },
                     { label: 'Manage Students', icon: <UsersIcon className="w-5 h-5" />, view: 'Manage Students' },
                     { label: 'Manage Teachers', icon: <UsersIcon className="w-5 h-5" />, view: 'Manage Teachers' },
                     { label: 'All Reports', icon: <ClipboardListIcon className="w-5 h-5" />, view: 'All Reports' },
